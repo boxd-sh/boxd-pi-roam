@@ -60,7 +60,7 @@ A new Pi first asks for a model provider, because sessions need one. Then:
    **boxd connection**. Paste the key, fill in your org and region (such as `fra` or `nyc`), press
    **Test connection**, and make it.
 3. **Add a machine.** **New here**, **Machines**, **boxd machine**. Create a new one, or pick one you have.
-4. **Start a session on it.** Under the message box, open **Work …**, then **Choose a folder…**, and pick your machine.
+4. **Start a session on it.** In a new session, open **Work …** above the message box, then **Choose a folder…**, and pick your machine.
 
 Now ask for something you can look at:
 
