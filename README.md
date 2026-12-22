@@ -78,7 +78,7 @@ no other address reaches it; a Vite dev server needs no settings. The lock **Pri
 **Copy private link** (anyone with it can open the app until you close the preview) and **New link** (the old link stops
 working).
 
-![A shop app the agent built, open in the preview beside the chat, with the Private menu open: Copy private link, New link, Make public](assets/preview.webp)
+![A small island in autumn, live in the private preview, with the Private menu open: Copy private link, New link, Make public](assets/preview.webp)
 
 To let anyone with the address in, choose **Make public** there. An agent can only ask for it; you confirm in the panel.
 A public app must listen on `0.0.0.0`. For a Vite dev server:
@@ -115,7 +115,7 @@ Only the machine is copied, not the chat. Secrets on the machine are copied too.
 machine.
 A snapshot holds the machine's memory and files, secrets included.
 
-![Adding a boxd machine from a snapshot: three snapshots of the shop app with their sizes and dates](assets/snapshot.webp)
+![Adding a boxd machine from a snapshot: three snapshots of the island app with their sizes and dates](assets/snapshot.webp)
 
 ### Agents
 
@@ -128,7 +128,7 @@ They can't delete any. Each shows "Made by an agent" with its session.
 
 Ask for a fork, and the agent makes it and moves its session there:
 
-![An agent asked to fork the machine and try the new checkout there: its steps fork the machine and move the session, and its answer says the original is untouched](assets/agent-fork.webp)
+![An agent asked to fork the machine and make it winter there: it forks the machine, moves its work to the fork and shows the winter island in the preview](assets/agent-fork.webp)
 
 ## Good to know
 
