@@ -3,7 +3,9 @@
 Give your [Pi Roam](https://github.com/earendil-works/pi/tree/main/apps/roam) agents their own cloud computer, and see
 the app they build beside the chat.
 
-[![An agent in Pi Roam starts an app on a boxd machine and opens it in the preview beside the chat](assets/demo.webp)](assets/demo.mp4)
+![One prompt in Pi Roam forks a boxd machine three times. The original shows a small island in spring, the three forks show it in summer, autumn and winter, each in its own private preview](assets/four-seasons.webp)
+
+*One prompt, three forks. Each season runs on its own boxd machine, with its own private preview.*
 
 By default, Pi Roam's agents work on the computer Pi runs on. This plugin adds
 [boxd](https://boxd.sh?ref=boxd-pi-roam) machines as a place to work: full Linux VMs in the cloud, each with its own
