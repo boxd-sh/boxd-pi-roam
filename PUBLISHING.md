@@ -1,6 +1,6 @@
 # Publishing
 
-Nothing is published yet. This package depends on `@earendil-works/pi-roam` as a peer (`^` the version tested) and
+This package depends on `@earendil-works/pi-roam` as a peer (`^` the version tested) and
 a dev dependency (that version exactly).
 
 1. `npm install --ignore-scripts`.
