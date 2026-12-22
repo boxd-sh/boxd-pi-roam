@@ -1,0 +1,319 @@
+// The Preview panel on page stand-ins:
+// - nothing open: "Preview an app", the ports listening now as chips (read once), a port, Open preview, and the line
+//   that anyone with the link can open the app; a machine Pi didn't make asks first;
+// - open: one bar (boxd's mark, the port chip, the path, the link's chip, reload, new tab, the "…" menu with Copy link,
+//   Change port and Close preview), the app's frame under it; the path loads on Enter; switching port asks first;
+// - in the app's place: Wake while the machine sleeps (never boxd's check), the new tab behind a sign-in, the command for
+//   an app on 127.0.0.1 only, Try again when nothing answers (or 502), the new tab for an app that refuses frames;
+// - the tab's name (the preview's, else its port) and the opener that shows the panel when the agents open a preview.
+
+import assert from "node:assert/strict";
+import { afterEach, describe, it } from "node:test";
+import { allow, constant, BACKGROUND_CONTEXT as context, type Writable } from "@earendil-works/pi-roam/v1";
+import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
+import { ids } from "@earendil-works/pi-roam/v1/testing";
+import { type PageStandIns, pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
+import { waitFor } from "@testing-library/dom";
+import { BoxdPreviews, type ListeningPort, type PreviewCheck, type PreviewView } from "../contract.ts";
+import { MachinePreview, OpenerOf, TabNameOf, tabNameOf } from "../preview-panel.tsx";
+import machinesWeb from "../web.tsx";
+
+const session = ids.workspace("s1") as never;
+const machine = "m1" as MachineId;
+const URL_ = "https://t-box.nyc.boxd.sh";
+const OK: PreviewCheck = {
+	listening: "yes",
+	answer: { status: 200, framable: true, signIn: false, challenge: false, title: "" },
+	details: "",
+};
+const OPEN: PreviewView = {
+	port: 5173,
+	url: URL_,
+	signIn: false,
+	opened: { kind: "person", person: "p" },
+	name: "",
+	title: "",
+	at: Date.now(),
+};
+
+let page: PageStandIns | undefined;
+afterEach(async () => {
+	await page?.close(context);
+	page = undefined;
+});
+
+type Opening = { port: number; attached: boolean; replace: boolean };
+type Options = {
+	attached?: boolean;
+	preview?: PreviewView | null;
+	check?: PreviewCheck;
+	asleep?: boolean | null;
+	ports?: ListeningPort[];
+};
+
+/** A page with a stand-in of the machine's previews, rendering `render`; what it was asked. */
+async function standIn(options: Options, render: () => import("react").ReactNode) {
+	const opened: Opening[] = [];
+	const calls: string[] = [];
+	let preview: Writable<PreviewView | null> | undefined;
+	let asleep: Writable<boolean | null> | undefined;
+	const on = await pageStandIns(
+		{
+			builtIns: ["things"],
+			facets: [{ name: "boxd.machines", facet: machinesWeb }],
+			serve: [
+				{
+					serve: (host) =>
+						host.serve(
+							BoxdPreviews,
+							(_params, _principal, _admitted, self) => {
+								preview = self.writable<PreviewView | null>(options.preview ?? null);
+								asleep = self.writable<boolean | null>(options.asleep === undefined ? false : options.asleep);
+								return {
+									preview: self.derive([preview], ([now]) => now),
+									attached: constant(options.attached ?? false),
+									name: constant("t-box"),
+									asleep: self.derive([asleep], ([now]) => now),
+									open: async (request) => {
+										opened.push(request);
+										const view: PreviewView = { ...OPEN, port: request.port, at: Date.now() };
+										preview!.set(view);
+										return view;
+									},
+									close: async () => {
+										calls.push("close");
+										preview!.set(null);
+										return null;
+									},
+									check: async () => {
+										calls.push("check");
+										return options.check ?? OK;
+									},
+									wake: async () => {
+										calls.push("wake");
+										asleep!.set(false);
+										return null;
+									},
+									ports: async () => {
+										calls.push("ports");
+										return options.ports ?? [];
+									},
+								};
+							},
+							{ admit: () => constant(allow({})) },
+						),
+				},
+			],
+		},
+		context,
+	);
+	page = on;
+	on.render(render());
+	return { on, opened, calls, preview: () => preview!, asleep: () => asleep! };
+}
+
+const panel = (options: Options) => standIn(options, () => <MachinePreview machine={machine} session={session} />);
+
+const el = (selector: string) =>
+	waitFor(() => {
+		const found = document.querySelector<HTMLElement>(selector);
+		assert.ok(found !== null, selector);
+		return found;
+	});
+const none = (selector: string) => assert.equal(document.querySelector(selector), null, selector);
+const state = (name: string) => el(`[data-boxd-preview-state="${name}"]`);
+
+async function typeIn(on: PageStandIns, selector: string, text: string) {
+	const field = (await el(selector)) as HTMLInputElement;
+	await on.user.clear(field);
+	await on.user.type(field, text);
+}
+
+describe("the Preview panel's tab name", () => {
+	it("is the given name, else the page's title, else the port; a slug of the title gives way to it", () => {
+		assert.equal(tabNameOf({ name: "Shop", title: "Pour", port: 5173 }), "Shop");
+		assert.equal(tabNameOf({ name: "", title: "Pour", port: 5173 }), "Pour");
+		assert.equal(tabNameOf({ name: "", title: "", port: 5173 }), ":5173");
+		assert.equal(tabNameOf({ name: "two-worlds", title: "Two worlds", port: 3000 }), "Two worlds");
+		assert.equal(tabNameOf({ name: "two-worlds", title: "", port: 3000 }), "two-worlds");
+	});
+});
+
+describe("the Preview panel", () => {
+	it("suggests the one port listening now, opens it, and frames the app", async () => {
+		const { on, opened, calls } = await panel({
+			ports: [
+				{ port: 3000, loopback: true },
+				{ port: 5173, loopback: false },
+			],
+		});
+		assert.match((await state("suggest")).textContent!, /Port 5173 is listening/);
+		assert.match((await el("[data-boxd-preview-open-note]")).textContent!, /Anyone with the link can open your app/);
+		none("[data-boxd-preview-port]");
+		await on.user.click(await el("[data-boxd-preview-open]"));
+		await waitFor(() => assert.deepEqual(opened, [{ port: 5173, attached: false, replace: false }]));
+		assert.equal((await el("[data-boxd-preview-frame]")).getAttribute("src"), `${URL_}/`);
+		assert.equal(calls.filter((c) => c === "ports").length, 1, "the ports are read once");
+	});
+
+	it("takes another port typed instead of the one suggested", async () => {
+		const { on, opened } = await panel({ ports: [{ port: 5173, loopback: false }] });
+		await on.user.click(await el("[data-boxd-preview-manual]"));
+		await state("start");
+		await typeIn(on, "[data-boxd-preview-port]", "8080");
+		await on.user.click(await el("[data-boxd-preview-open]"));
+		await waitFor(() => assert.deepEqual(opened, [{ port: 8080, attached: false, replace: false }]));
+	});
+
+	it("offers several listening ports as chips, the first one picked", async () => {
+		const { on, opened } = await panel({
+			ports: [
+				{ port: 3000, loopback: true },
+				{ port: 5173, loopback: false },
+				{ port: 8080, loopback: false },
+			],
+		});
+		assert.match((await state("start")).textContent!, /Preview an app/);
+		assert.match((await el('[data-boxd-preview-port-pick="3000"]')).textContent!, /127\.0\.0\.1 only/);
+		await waitFor(async () =>
+			assert.equal(((await el("[data-boxd-preview-port]")) as HTMLInputElement).value, "5173"),
+		);
+		await on.user.click(await el('[data-boxd-preview-port-pick="8080"]'));
+		await on.user.click(await el("[data-boxd-preview-open]"));
+		await waitFor(() => assert.deepEqual(opened, [{ port: 8080, attached: false, replace: false }]));
+	});
+
+	it("asks first on a machine Pi didn't make", async () => {
+		const { on, opened } = await panel({ attached: true });
+		await typeIn(on, "[data-boxd-preview-port]", "5173");
+		await on.user.click(await el("[data-boxd-preview-open]"));
+		assert.match((await state("ask")).textContent!, /Change t-box's address\?.*Pi didn't make t-box/);
+		assert.deepEqual(opened, [], "nothing opened before the answer");
+		await on.user.click(await el("[data-boxd-preview-confirm]"));
+		await waitFor(() => assert.deepEqual(opened, [{ port: 5173, attached: true, replace: false }]));
+	});
+
+	it("is one bar of named controls over the app", async () => {
+		await panel({ preview: OPEN });
+		const bar = await el("[role=toolbar]");
+		const labels = [...bar.querySelectorAll("button, input")].map((b) => b.getAttribute("aria-label"));
+		assert.deepEqual(labels, [
+			"Port 5173: preview another port",
+			"Path",
+			"Anyone with this link can open your app. Click to copy it.",
+			"Reload",
+			"Open in new tab",
+			"More",
+		]);
+		assert.equal((await el("[data-boxd-preview-port-button]")).textContent, ":5173");
+		assert.equal(((await el("[data-boxd-preview-path]")) as HTMLInputElement).value, "/");
+		assert.match((await el("[data-boxd-preview-public]")).textContent!, /Public/);
+		await el("[data-boxd-preview-frame]");
+	});
+
+	it("loads the path typed on Enter, waking the machine first", async () => {
+		const { on, calls } = await panel({ preview: OPEN });
+		await typeIn(on, "[data-boxd-preview-path]", "/about{Enter}");
+		await waitFor(() => assert.ok(calls.includes("wake")));
+		await waitFor(async () =>
+			assert.equal((await el("[data-boxd-preview-frame]")).getAttribute("src"), `${URL_}/about`),
+		);
+		assert.equal((await el("[data-boxd-preview-new-tab]")).getAttribute("data-href"), `${URL_}/about`);
+	});
+
+	it("asks before switching to another port", async () => {
+		const { on, opened } = await panel({ preview: OPEN });
+		await on.user.click(await el("[data-boxd-preview-port-button]"));
+		await state("change");
+		await typeIn(on, "[data-boxd-preview-port]", "8080");
+		await on.user.click(await el("[data-boxd-preview-open]"));
+		assert.match((await state("ask")).textContent!, /Switch to port 8080\?/);
+		assert.deepEqual(opened, []);
+		await on.user.click(await el("[data-boxd-preview-confirm]"));
+		await waitFor(() => assert.deepEqual(opened, [{ port: 8080, attached: false, replace: true }]));
+	});
+
+	it("loads nothing, and checks nothing, before it knows whether the machine sleeps", async () => {
+		const { calls, asleep } = await panel({ preview: OPEN, asleep: null });
+		await el("[data-boxd-preview-waiting]");
+		none("[data-boxd-preview-frame]");
+		await new Promise((r) => setTimeout(r, 50));
+		assert.equal(calls.includes("check"), false, "a check would wake the machine");
+		asleep().set(false);
+		await el("[data-boxd-preview-frame]");
+		await waitFor(() => assert.ok(calls.includes("check")));
+	});
+
+	it("shows its own Wake while the machine sleeps, never boxd's check, then the app", async () => {
+		const { on, calls } = await panel({ preview: OPEN, asleep: true });
+		assert.match((await state("asleep")).textContent!, /This machine is asleep/);
+		none("[data-boxd-preview-frame]");
+		await on.user.click(await el("[data-boxd-preview-wake]"));
+		await waitFor(() => assert.ok(calls.includes("wake")));
+		await el("[data-boxd-preview-frame]");
+	});
+
+	it("offers the new tab where boxd asks for a sign-in", async () => {
+		await panel({ preview: { ...OPEN, signIn: true } });
+		assert.match((await state("sign-in")).textContent!, /asks for a boxd sign-in/);
+		assert.match((await el("[data-boxd-preview-public]")).textContent!, /Sign-in/);
+		none("[data-boxd-preview-frame]");
+	});
+
+	it("says what to do when the app can't show: 127.0.0.1 only, nothing answering, no frames", async () => {
+		const cases: [PreviewCheck, string, RegExp][] = [
+			[{ ...OK, listening: "loopback" }, "loopback", /npx vite --host 0\.0\.0\.0 --port 5173/],
+			[{ ...OK, listening: "no" }, "nothing", /Nothing answers on port 5173/],
+			[{ ...OK, answer: { ...OK.answer!, status: 502 } }, "nothing", /Try again/],
+			[{ ...OK, answer: { ...OK.answer!, framable: false } }, "no-frame", /can't show in a frame/],
+		];
+		for (const [check, name, words] of cases) {
+			await panel({ preview: OPEN, check });
+			assert.match((await state(name)).textContent!, words);
+			none("[data-boxd-preview-frame]");
+			await page?.close(context);
+			page = undefined;
+		}
+	});
+
+	it("closes the preview from its menu and says what stays reachable", async () => {
+		const { on, calls } = await panel({ preview: OPEN });
+		await on.user.click(await el("[data-boxd-preview-more]"));
+		await on.user.click(await el("[data-boxd-preview-close]"));
+		await waitFor(() => assert.ok(calls.includes("close")));
+		assert.match((await el("[data-boxd-preview-closed]")).textContent!, /stays reachable, as the README explains/);
+	});
+
+	it("names its tab after the preview, else the app's title, else its port", async () => {
+		const names: (string | undefined)[] = [];
+		const { preview } = await standIn({ preview: OPEN }, () => (
+			<TabNameOf machine={machine} onName={(name) => names.push(name)} session={session} />
+		));
+		await waitFor(() => assert.equal(names.at(-1), ":5173"));
+		preview().set({ ...OPEN, title: "Pour" });
+		await waitFor(() => assert.equal(names.at(-1), "Pour"));
+		preview().set({ ...OPEN, title: "Pour", name: "Shop" });
+		await waitFor(() => assert.equal(names.at(-1), "Shop"));
+	});
+
+	it("shows the panel when the agents open a preview, once", async () => {
+		let shown = 0;
+		const { preview } = await standIn({}, () => (
+			<OpenerOf
+				machine={machine}
+				open={() => {
+					shown++;
+				}}
+				session={session}
+			/>
+		));
+		await new Promise((r) => setTimeout(r, 50));
+		assert.equal(shown, 0);
+		const agents = { ...OPEN, opened: { kind: "agent", session: "s", conversation: "c" } as const, at: Date.now() };
+		preview().set(agents);
+		await waitFor(() => assert.equal(shown, 1));
+		preview().set({ ...agents });
+		await new Promise((r) => setTimeout(r, 50));
+		assert.equal(shown, 1, "the same preview isn't shown again");
+	});
+});

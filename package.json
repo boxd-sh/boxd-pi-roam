@@ -1,0 +1,70 @@
+{
+	"name": "boxd-pi-roam",
+	"version": "0.1.0",
+	"description": "boxd machines for Pi Roam: cloud VMs that wake on use and hibernate when idle, as Pi Roam machines.",
+	"keywords": [
+		"pi-roam",
+		"pi-roam-plugin",
+		"boxd",
+		"microvm",
+		"sandbox",
+		"agents"
+	],
+	"homepage": "https://github.com/boxd-sh/boxd-pi-roam#readme",
+	"bugs": {
+		"url": "https://github.com/boxd-sh/boxd-pi-roam/issues"
+	},
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/boxd-sh/boxd-pi-roam.git"
+	},
+	"license": "MIT",
+	"author": "boxd <contact@boxd.sh>",
+	"type": "module",
+	"exports": {
+		"./contract": "./contract.ts"
+	},
+	"files": [
+		"*.ts",
+		"*.tsx",
+		"*.css",
+		"plugin.json",
+		"README.md",
+		"CHANGELOG.md",
+		"SECURITY.md",
+		"docs",
+		"LICENSE",
+		"!test"
+	],
+	"engines": {
+		"node": ">=26.15.1"
+	},
+	"peerDependencies": {
+		"@earendil-works/pi-roam": "^1.11.0"
+	},
+	"dependencies": {
+		"@boxd-sh/sdk": "0.3.9"
+	},
+	"devDependencies": {
+		"@biomejs/biome": "2.3.5",
+		"@earendil-works/pi-roam": "1.11.0",
+		"@testing-library/dom": "10.4.2",
+		"@testing-library/user-event": "14.6.14",
+		"@types/node": "22.19.19",
+		"jsdom": "31.0.1",
+		"typescript": "7.1.1-rc"
+	},
+	"scripts": {
+		"format": "biome check --write .",
+		"check": "tsc -p . && biome check --error-on-warnings . && pi-roam plugin check .",
+		"test": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=120000 \"test/*.test.ts\"",
+		"test:page": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/page --test --test-timeout=120000 --test-force-exit \"test/*.test.tsx\"",
+		"test:live": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=1500000 test/live/live.e2e.ts",
+		"test:screens": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=600000 test/live/screens.e2e.ts"
+	},
+	"chord": {
+		"external": [
+			"@boxd-sh/sdk"
+		]
+	}
+}

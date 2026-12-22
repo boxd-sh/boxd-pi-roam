@@ -1,0 +1,291 @@
+/*
+ * The Preview panel (preview-panel.tsx), a small browser: one 40 px bar flush to the pane's edges (boxd's mark, the
+ * port, the path, the link's chip, reload, a new tab, more), then nothing but the app, edge to edge. Only the app
+ * scrolls. Every other state is one centred column in the empty pane. Pi's tokens only, so it follows the light and dark
+ * themes; the panel is a size container, so a narrow pane folds the chip to its icon.
+ */
+
+.panel {
+	position: relative;
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	block-size: 100%;
+	min-block-size: 0;
+	min-inline-size: 0;
+	overflow: hidden;
+	container-type: inline-size;
+	color: var(--semantic-color-text-primary);
+}
+
+/* The bar. */
+.bar {
+	position: relative;
+	display: flex;
+	flex: none;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-xx-small);
+	block-size: 40px;
+	padding-inline: var(--semantic-dimension-space-padding-x-small);
+	border-block-end: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+	box-sizing: border-box;
+}
+
+.mark {
+	display: inline-flex;
+	flex: none;
+	padding-inline: var(--semantic-dimension-space-padding-xx-small);
+	color: var(--semantic-color-icon-primary);
+}
+
+/* A quiet control: no fill until hover or focus. */
+.portChip,
+.path {
+	border: var(--semantic-dimension-border-width-default) solid transparent;
+	border-radius: var(--semantic-dimension-space-padding-xx-small);
+	background: none;
+	color: var(--semantic-color-text-primary);
+	font: var(--semantic-typography-code-secondary);
+	block-size: 28px;
+	box-sizing: border-box;
+}
+
+.portChip {
+	flex: none;
+	padding-inline: var(--semantic-dimension-space-padding-x-small);
+	background: var(--semantic-color-background-fill-secondary);
+	cursor: pointer;
+}
+
+.portChip:hover {
+	background: var(--semantic-color-background-fill-secondary-hover);
+}
+
+.path {
+	flex: 1;
+	min-inline-size: 80px;
+	padding-inline: var(--semantic-dimension-space-padding-x-small);
+	text-overflow: ellipsis;
+}
+
+.path:hover,
+.path:focus {
+	background: var(--semantic-color-background-fill-secondary);
+	border-color: var(--semantic-color-border-secondary);
+}
+
+.portChip:focus-visible,
+.path:focus-visible {
+	outline: 2px solid var(--semantic-color-focus-ring);
+	outline-offset: 1px;
+}
+
+/* The link's chip: its globe, and its word where there is room; a click copies the link. */
+.chip {
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-xx-small);
+	block-size: 28px;
+	padding-inline: var(--semantic-dimension-space-padding-x-small);
+	border: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+	border-radius: 999px;
+	background: none;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-tertiary);
+	cursor: pointer;
+	box-sizing: border-box;
+}
+
+.chip:hover {
+	background: var(--semantic-color-background-fill-ghost-neutral-hover);
+	color: var(--semantic-color-text-primary);
+}
+
+.chip:focus-visible {
+	outline: 2px solid var(--semantic-color-focus-ring);
+	outline-offset: 1px;
+}
+
+.chip svg {
+	inline-size: var(--semantic-dimension-size-icon-small);
+	block-size: var(--semantic-dimension-size-icon-small);
+	color: var(--semantic-color-icon-information);
+}
+
+@container (max-width: 360px) {
+	.chipText {
+		display: none;
+	}
+	.chip {
+		inline-size: 28px;
+		justify-content: center;
+		padding: 0;
+	}
+}
+
+/* The load line: 2 px under the bar, over its border, so nothing moves. */
+.progress {
+	position: absolute;
+	inset-inline: 0;
+	inset-block-end: -1px;
+	block-size: 2px;
+	overflow: hidden;
+	pointer-events: none;
+}
+
+.progress::after {
+	content: "";
+	position: absolute;
+	inset-block: 0;
+	inline-size: 35%;
+	background: var(--semantic-color-icon-information);
+	animation: progress 1.1s ease-in-out infinite;
+}
+
+@keyframes progress {
+	from {
+		inset-inline-start: -35%;
+	}
+	to {
+		inset-inline-start: 100%;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.progress::after {
+		inset-inline-start: 0;
+		inline-size: 100%;
+		opacity: 0.6;
+		animation: none;
+	}
+}
+
+/* The app, edge to edge: its own scrolling, nothing around it. */
+.frame {
+	flex: 1;
+	min-block-size: 0;
+	inline-size: 100%;
+	border: 0;
+	display: block;
+}
+
+/* Every other state: one centred column. */
+.center {
+	flex: 1;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	min-block-size: 0;
+	overflow: auto;
+	padding: var(--semantic-dimension-space-padding-medium);
+}
+
+.column {
+	display: flex;
+	flex-direction: column;
+	align-items: stretch;
+	gap: var(--semantic-dimension-space-gap-medium);
+	inline-size: 100%;
+	max-inline-size: 360px;
+}
+
+.head {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-x-small);
+}
+
+.title {
+	margin: 0;
+	font: var(--semantic-typography-ui-lead);
+	color: var(--semantic-color-text-primary);
+}
+
+.text,
+.muted {
+	margin: 0;
+	font: var(--semantic-typography-ui-primary);
+	color: var(--semantic-color-text-primary);
+}
+
+.muted {
+	font: var(--semantic-typography-ui-secondary);
+	color: var(--semantic-color-text-secondary);
+}
+
+.row {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--semantic-dimension-space-gap-x-small);
+}
+
+.picks {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	margin: 0;
+	padding: 0;
+	border: 0;
+	min-inline-size: 0;
+}
+
+.portField {
+	inline-size: 96px;
+}
+
+/* A listening port to pick. */
+.portPick {
+	display: inline-flex;
+	align-items: baseline;
+	gap: var(--semantic-dimension-space-gap-xx-small);
+	block-size: 28px;
+	padding-inline: var(--semantic-dimension-space-padding-x-small);
+	border: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+	border-radius: 999px;
+	background: none;
+	color: var(--semantic-color-text-primary);
+	font: var(--semantic-typography-code-secondary);
+	line-height: 26px;
+	cursor: pointer;
+}
+
+.portPick:hover {
+	background: var(--semantic-color-background-fill-ghost-neutral-hover);
+}
+
+.portPick[aria-pressed="true"] {
+	border-color: var(--semantic-color-border-information);
+	background: var(--semantic-color-background-fill-secondary-information);
+}
+
+.portPick:focus-visible {
+	outline: 2px solid var(--semantic-color-focus-ring);
+	outline-offset: 1px;
+}
+
+.portPick small {
+	font: var(--semantic-typography-ui-tertiary);
+	color: var(--semantic-color-text-secondary);
+}
+
+/* A command to copy. */
+.command {
+	display: flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	padding: var(--semantic-dimension-space-padding-xx-small) var(--semantic-dimension-space-padding-x-small);
+	border: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+	border-radius: var(--semantic-dimension-space-padding-xx-small);
+	background: var(--semantic-color-background-fill-secondary);
+}
+
+.command code {
+	flex: 1;
+	min-inline-size: 0;
+	overflow-x: auto;
+	white-space: nowrap;
+	font: var(--semantic-typography-code-secondary);
+}

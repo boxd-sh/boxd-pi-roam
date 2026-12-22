@@ -1,0 +1,9 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "boxd.machines",
+	"version": "0.1.0",
+	"title": "boxd machines",
+	"description": "boxd machines as Pi machines: cloud VMs that wake when Pi uses them and hibernate when it does not.",
+	"icon": "cloud",
+	"requires": ["pi.secrets"]
+}

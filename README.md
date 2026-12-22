@@ -1,0 +1,129 @@
+# boxd machines
+
+Give your [Pi Roam](https://github.com/earendil-works/pi/tree/main/apps/roam) agents their own cloud computer, and see the
+app they build beside the chat.
+
+[![An agent in Pi Roam starts an app on a boxd machine and opens it in the preview beside the chat](assets/demo.webp)](assets/demo.mp4)
+
+By default, Pi Roam's agents work on the computer Pi runs on. This plugin adds [boxd](https://boxd.sh?ref=boxd-pi-roam) machines
+as a place to work: full Linux VMs in the cloud, each with its own disk. The agents' commands and files, your terminals
+and the Files view all run there.
+
+- **Ready in about a second.** Create a machine from Pi's Settings, or use one you already have.
+- **Sleeps when nobody uses it.** The machine hibernates with its programs in memory. The next command wakes it in about
+  0.3 seconds.
+- **Live preview.** Ask the agent to show you the app. It opens in a panel beside the chat, and hot reload works.
+- **No SSH.** You need one boxd API key. It stays on Pi's server, and agents never get it.
+
+## Install
+
+You need Node.js 26.15.1 or newer. Check it first with `node -v`.
+
+```sh
+npm install -g --ignore-scripts @earendil-works/pi-roam@latest
+pi-roam
+```
+
+Open the link it prints. It works once; run `pi-roam` again for a new one. With Pi running, add the plugin from a second terminal:
+
+```sh
+pi-roam plugin install npm:boxd-pi-roam
+```
+
+If you get `command not found: pi-roam`, your Node is too old: update it and install again.
+
+<details>
+<summary>Install from git or a folder</summary>
+
+```sh
+pi-roam plugin install git:github.com/boxd-sh/boxd-pi-roam
+```
+
+```sh
+git clone https://github.com/boxd-sh/boxd-pi-roam.git
+cd boxd-pi-roam
+npm install --ignore-scripts
+pi-roam plugin install "$PWD"
+```
+
+</details>
+
+## Quick start
+
+A new Pi first asks for a model provider, because sessions need one. Then:
+
+1. **Get an API key** from the [boxd console](https://app.boxd.sh/keys?ref=boxd-pi-roam), or run
+   `boxd auth keys create pi-roam`.
+2. **Connect boxd.** In the Coding app, open **Settings** (the gear at the bottom of the sidebar), then **New here** and
+   **boxd connection**. Paste the key, fill in your org and region (such as `fra` or `nyc`), press **Test connection**, and make it.
+3. **Add a machine.** **New here**, **Machines**, **boxd machine**. Create a new one, or pick one you have.
+4. **Start a session on it.** Under the message box, open **Work …**, then **Choose a folder…**, and pick your machine.
+
+Now ask for something you can look at:
+
+> Build a small web app and show me the preview.
+
+## Live preview
+
+The agent starts the app on the machine and opens it beside the chat. You can open one yourself too: press **+** beside
+the session's tabs, choose **Preview**, and pick the port.
+
+> [!IMPORTANT]
+> Anyone with the link can open your app. Every boxd machine has a public address, also without a preview: a server
+> on `0.0.0.0` on a common web port, such as 3000, can be reached there. A server on `127.0.0.1` can't. To
+> let only people with access to the machine in,
+> [require a boxd sign-in](https://docs.boxd.sh/guides/proxy-sign-in). The app then opens in its own tab, not in the panel.
+
+The app has to listen on `0.0.0.0`. For a Vite dev server:
+
+```js
+// vite.config.js
+export default { server: { host: "0.0.0.0", allowedHosts: [".boxd.sh"] } };
+```
+
+A machine previews one port at a time. A preview of an app with hot reload keeps the machine awake while it is open.
+
+## Good to know
+
+- **Deleting.** The plugin deletes a machine only when you ask for it in the machine's Settings and type its name, and
+  only a machine it created. The one exception: remove a machine from Pi while it is still being created, and the
+  plugin deletes it. Otherwise, removing a machine from Pi keeps it at boxd, where you keep paying for it.
+- **Your key.** It is kept in Pi's vault, on Pi's server. The sessions that run the agents never get it.
+- **Machines you attach.** The ones Pi creates are isolated from your boxd account. A machine you attach may not be: on
+  one that isn't isolated, agents can use its owner's boxd account.
+- **Costs.** Machines are billed by boxd. A hibernated machine costs only its disk. See
+  [pricing](https://boxd.sh/pricing?ref=boxd-pi-roam).
+- **Not possible yet.** A fresh machine for every session: Pi Roam has no hook for it.
+
+I tested version 0.1.0 with Pi Roam 1.11.0 on Linux. I haven't tested it on macOS or Windows yet. Pi Roam is new, and
+its plugin API may still change.
+
+## When something goes wrong
+
+Failures show in the Settings of the connection or the machine, with boxd's own words under Details.
+
+| You see | What happened | What to do |
+| --- | --- | --- |
+| boxd refused the API key | The key is wrong, incomplete or revoked | Replace the key |
+| The key may not do this | The key has no access to that org or region | Check the org and region, and that the key belongs to that org |
+| boxd has no such machine | The machine was deleted at boxd | Remove the thing, or attach another machine |
+| That machine is already a machine in Pi | Another machine thing holds it | Use that one, or pick another machine |
+| Pi can't reach boxd right now | No connection from Pi's server to boxd | Check the server's internet connection, try again |
+| boxd did not answer in time | A call took more than 60 s (180 s for a create) | Try again in a minute |
+| boxd asked Pi to slow down | Rate limit | Wait a minute |
+| The machine failed at boxd | The machine's status at boxd is `failed` | Start it from the boxd console |
+| Pi could not start its helper (pi-env) | pi-env would not start on the machine | Read the details; Refresh and try again |
+| The connection's key is missing from Pi's vault | The vault lost the value (a restore without its key) | Replace the key |
+| The create failed | boxd refused the create (quota, size, rate limit) | Fix the cause, then **Try again** in the machine's Settings |
+
+A machine that can't be reached shows as unavailable in Pi's machine lists until the next connect works.
+
+## More
+
+- [Reference](docs/reference.md): every setting, limits, how it works, and what happens with forks, snapshots and
+  checkpoints
+- [Development](docs/development.md): checks and live tests
+- [Security](SECURITY.md): how to report a problem
+- [Changelog](CHANGELOG.md)
+
+MIT licensed. See [LICENSE](LICENSE).
