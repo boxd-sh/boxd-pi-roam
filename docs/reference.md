@@ -3,6 +3,8 @@
 How the plugin behaves in detail. To install and start, see the [README](../README.md).
 
 - [Live preview](#live-preview)
+- [Forks and snapshots](#forks-and-snapshots)
+- [Machines agents make](#machines-agents-make)
 - [Settings](#settings)
 - [Deleting](#deleting)
 - [Limits](#limits)
@@ -12,28 +14,50 @@ How the plugin behaves in detail. To install and start, see the [README](../READ
 ## Live preview
 
 A session's **Preview** view shows an app running on the boxd machine the conversation works on, beside the chat, like
-a small browser: one bar (the port, the path, a **Public** chip that copies the link, reload, a new tab, and a menu with
-Copy link, Change port and Close preview), then the app. Open it from the **+** beside the session's tabs; it also
-opens by itself when the session's agents open a preview. Its tab shows the app's name: the one the opener gave, else
-the page's title, else the port.
+a small browser: one bar (the port, the path, the link's chip, reload, a new tab, and a menu with Copy link, Change port
+and Close preview), then the app. Open it from the **+** beside the session's tabs; it also opens by itself when the
+session's agents open a preview. Its tab shows the app's name: the one the opener gave, else the page's title, else the
+port.
 
-- With nothing open, the panel lists the ports something listens on now and suggests one. **Open preview** points the
-  machine's main address (`https://<name>.boxd.sh`, or `https://<name>.<region>.boxd.sh` outside boxd's default
-  region) at that port. **Anyone with the link can open your app**:
-  the panel says so before you open it, and the **Public** chip says it after.
-- A machine has one main address, so it previews one port at a time. Changing the port asks first. **Close preview**
-  puts the address back to what it reached before (the port boxd finds itself, or the port it was pinned to), and so
-  does removing the machine from Pi (Pi tries that again while boxd can't be reached).
-- The app must listen on `0.0.0.0`. One on `127.0.0.1` only can't be reached from the address: Pi refuses to open it,
-  or the panel shows the command to start it right. For a Vite dev server, allow boxd's hosts; hot reload then works in
-  the panel as it does locally (tested with Vite 8):
+- With nothing open, the panel lists the ports something listens on now and suggests one. **Open preview** opens it
+  **private**: the machine's main address (`https://<name>.boxd.sh`, or `https://<name>.<region>.boxd.sh` outside
+  boxd's default region) points at Pi's gate on the machine, which lets a request through to the app only with the
+  preview's key. The app may listen on `127.0.0.1` or `0.0.0.0`: the gate reaches it on the machine's loopback, and
+  tells the app its host is `localhost:<port>`, so a Vite dev server needs no `allowedHosts` (tested with Vite 8, hot
+  reload included). The gate passes `X-Forwarded-Host` and `X-Forwarded-Proto` on.
+- The bar's lock chip, **Private**, has a menu: **Copy private link** (anyone with this link can open the app until you
+  close the preview), **New link** (a new key: the old link and every page opened with it stop working), and **Make
+  public**. The link is `https://<address>/__boxd-pi/open#<key>`: the key after `#` never reaches a server or a
+  `Referer`. The gate trades it once for a cookie (`__Host-`, `HttpOnly`, `Secure`, `SameSite=None`, `Partitioned`) and
+  shows the app.
+- **Make public** asks once, then points the address at the app's port: an open link, as before private previews. The
+  chip shows a globe and **Public**; the menu then has **Make private** (with a new key). A public app must listen on
+  `0.0.0.0`; Pi refuses one on `127.0.0.1` only. For a Vite dev server, allow boxd's hosts:
 
   ```js
   // vite.config.js
   export default { server: { host: "0.0.0.0", allowedHosts: [".boxd.sh"] } };
   ```
 
+- Browsers: the frame works in Chromium (also with third-party cookies blocked) and Firefox. WebKit (Safari) keeps the
+  gate's cookie out of the frame; the panel says so and offers **Open in new tab**, where the private link works.
+  Tested with Playwright's Chromium 161, Firefox 162 and WebKit 27.2 on Linux.
+- A machine has one main address, so it previews one port at a time. Changing the port asks first (a private preview
+  gets a new key). **Close preview** puts the address back to what it reached before (the port boxd finds itself, or the
+  port it was pinned to), stops the gate and removes it, and so does removing the machine from Pi (Pi tries that again
+  while boxd can't be reached). After a close, no link of that preview opens anything.
+- While a private preview is open, the main address reaches only the gate: a server on `0.0.0.0` on a common web port
+  is no longer reachable there (boxd's own port finding is off until the close). Named addresses of the machine (made
+  with `boxd machine proxy new`; Pi never makes one) reach their ports as before, with no gate in front. The gate's own
+  port (47830) listens on every address of the machine, as boxd's address needs; on a machine with an org network,
+  machines there can reach it, and it still asks for the key. An app on `0.0.0.0` stays reachable on those other
+  addresses without the gate: keep a private app on `127.0.0.1`.
+
 - Nothing answering (the app stopped, or a 502) shows **Try again**. An app that forbids frames shows a new tab button.
+- The key lives in the memory of Pi's server only. After a server restart a private preview gets a new key the next
+  time its panel shows: the old link stops working. Hibernation, a reboot and a checkpoint restore of the machine keep
+  the gate: it runs under systemd, starts again at boot, and the panel puts it right (its file, its settings, running)
+  every time it checks the preview.
 - On a machine you attached (one Pi didn't create), opening a preview changes a setting of that machine, so the panel
   asks first. Agents can't open a preview there.
 - While the machine sleeps, the panel shows **This machine is asleep** and **Wake**: Pi wakes it through boxd's API, then
@@ -46,11 +70,71 @@ the page's title, else the port.
   after 2.
 
 Agents use Pi's port forward tools (`pi__ports__forwards__list`, `open`, `close`) on the machine they work on. While a
-session holds a boxd machine, the plugin tells its agents how: start the app on `0.0.0.0`, open it with
-`public: true` (the preview is an open link), and say so to the person. Switch the tools off in **Settings → Agent
+session holds a boxd machine, the plugin tells its agents how: start the app, open it (private), and tell the person it
+is in the panel. An agent never gets the key: its tool answers the address alone and `public: false`. An agent's
+`public: true` keeps the preview private and asks the person in the panel (**Make public** or **Keep private**); only a
+person makes a preview public. In Pi's Settings, a person's public switch makes it public or private. Switch the tools off in **Settings → Agent
 tools → Port forwards**, which also lists each machine's preview. Opening a preview from the panel needs Edit on the
 machine; Pi's own Settings and tools follow Pi's port forward rules (an owner at Admin for people; Use on port forwards
 and Work on the machine for agents).
+
+## Forks and snapshots
+
+- **Fork this machine** (a machine's Settings; Edit on the machine and on its connection) makes a new machine thing
+  at the same place. boxd copies the machine's memory and disk, so programs running there keep running in the fork,
+  and a preview's app with them. Pi asks first and says so; a fork of a machine Pi didn't make is made only after
+  that yes. The fork is isolated (also when the source isn't), gets its own name (`pi-roam-` and ten hex digits) and its own labels, the source's hibernate time, and the
+  delete-after you give (empty: none, whatever the source's timer). A sleeping source stays asleep: boxd forks it as it
+  is. One that is going to sleep is forked once it sleeps.
+- The fork's main address is its own, and boxd would carry over the port the source's address pointed at. Pi points
+  it back at the port boxd finds, then lists in the fork's Settings what listens in it. A server on `0.0.0.0` on a
+  common web port (such as 3000) is open there, as on any machine.
+- A private preview stays the source's: the copy's gate is stopped and removed. When the source's preview was private
+  and an app in the copy listens on `0.0.0.0` on a port boxd would find by itself, the copy's address stays on the
+  gate's port, where nothing answers, so that app is not published; its Settings say so. The source's preview keeps
+  working. The same holds for a machine made from a snapshot.
+- **Save a snapshot** (Edit) asks for a name and wakes the machine (a snapshot needs it running). Its Settings show
+  the seconds until it is ready (a few seconds on the machines I tested), also after a server restart. One at a time
+  per machine, and one save at a time per connection. Pi never saves over a snapshot that exists. A save whose answer
+  was lost is still known as this Pi's, so it can be deleted.
+  A snapshot holds the machine's memory and files, secrets included; anyone in your boxd org who can see snapshots
+  can make a machine from it.
+- **Create from a snapshot** is the third choice when you add a machine: the org's snapshots in the region, each with
+  its size and date. The machine has the snapshot's size, is isolated, gets its own name and labels, and no
+  delete-after unless you give one. The first
+  machine made from a new snapshot can take a few seconds more; its Settings say it is being created.
+- The connection's Settings list the org's snapshots. **Delete** shows only on one this Pi saved, for a person with
+  **Delete snapshots** (Admin), after they type its name.
+- A fork, and a machine made from a snapshot, count as created by Pi: **Delete the machine at boxd** works on each of
+  them, by its own id and label, never on its source.
+
+## Machines agents make
+
+**Agents can create machines** is a switch in the boxd connection's Settings, off by default. With it on, a session's
+agents working on a boxd machine of that connection get four tools (behind code mode):
+
+| Tool | What it does |
+| --- | --- |
+| `boxd__machines__machine__list` | What agents may make, and the machines agents made that still exist |
+| `boxd__machines__machine__create` | A new machine (`size`, `hibernateAfterMinutes`) |
+| `boxd__machines__machine__fork` | A fork of the machine the agent works on |
+| `boxd__machines__machine__snapshot` | A snapshot of it (`name`), waiting until ready |
+
+- Limits, set with the switch: the most machines agents made that exist at once (3), the most snapshots (3), the
+  largest size (2 vCPU / 8 GB; a fork is refused when the machine it copies is larger) and the delete-after (24 hours;
+  empty: never). Their machines are always isolated and always hibernate when idle
+  (30 minutes unless the agent asks otherwise, or the source's time for a fork).
+- The count is of machines agents made with that connection that boxd still has, also those removed from Pi, and of
+  makes not finished yet (while their machine is being created, or its create failed and may be tried again). It is taken one make at a time, from what Pi stored and what boxd lists, so calls at the same
+  time and a restart don't pass it. Over the maximum, the tool refuses and says what to do: work on a machine already made, or ask a person.
+- Agents' snapshots have a maximum too: the most they saved with the connection that still exist (3). A person's
+  snapshots don't count.
+- Agents can't attach a machine, delete one, make one from a snapshot, or fork or snapshot a machine Pi didn't create.
+  A retried call, or one whose answer was lost, makes no second machine.
+- Each such machine shows **Made by an agent** in its Settings, with a link to the session.
+- After a make, an agent can work there itself with Pi's `pi__sessions__session__configure({ location: { folder,
+  machine } })`, or start a subagent there with `pi__subagents__tools__spawn({ ..., location: { folder, machine } })`,
+  where `machine` is the make's answer. The plugin's how-to for agents says so.
 
 ## Settings
 
@@ -59,6 +143,7 @@ and Work on the machine for agents).
 | connection | API key | Kept in Pi's vault. Shown only as when it was saved. **Replace key** puts a new one there; machines reconnect with it. |
 | connection | Org | The boxd org whose machines Pi uses and creates. Empty: the key's own machines. |
 | connection | Region | Where Pi looks for and creates machines. Empty: boxd's default region. |
+| connection | Agents can create machines | Off by default. Its maximum, size and delete-after: [Machines agents make](#machines-agents-make). |
 | machine (create) | Size | 1 vCPU/4 GB, 2/8, 4/16 or 8/32. |
 | machine (create) | Hibernate after idle | Minutes without use before boxd hibernates the machine (0: never). The next use wakes it. |
 | machine (create) | Delete after | Hours after which boxd deletes the machine and its disk. Empty: never. |
@@ -132,17 +217,23 @@ machine too, and Pi can no longer delete the ones it created with it: delete tho
   its Settings.
 - The Preview panel shows addresses under `boxd.sh` only (Pi's page allows frames from `https://*.boxd.sh`). A custom
   domain opens in a new tab.
-- A preview is a setting of the machine at boxd (its main address points at the port). If Pi loses its data before the
-  preview is closed, put the address back yourself: `boxd machine proxy set-port --port=auto`.
-- A fork of a machine with an open preview, or a machine made from a snapshot of one, keeps that setting: its own
-  address points at the same port, and the copied app runs on in it, an open link that Pi doesn't list as a preview.
-  On the copy, run `boxd machine proxy set-port --port=auto`, or stop the app there.
+- A preview is a setting of the machine at boxd (its main address points at the port, or at the gate). If Pi loses its
+  data before the preview is closed, put the address back yourself, and stop the gate:
+  `boxd machine proxy set-port --port=auto`, then on the machine `sudo systemctl disable --now boxd-pi-gate`.
+- A private preview needs Node.js on the machine (every boxd machine has it) and `sudo` for the gate's systemd unit.
+- A fork or a snapshot's machine made outside Pi (with boxd's CLI or console) of a machine with an open preview keeps
+  that setting: its own address points at the same port, or at the copied gate. A copied gate answers no key, the
+  source's included: it serves only the address and host name it was set for, and a copy has its own. A public
+  preview's copied app runs on in the copy, an open link. On such a copy, stop the app, or stop the gate
+  (`sudo systemctl disable --now boxd-pi-gate`) and keep apps on `127.0.0.1` before you run `boxd machine proxy
+  set-port --port=auto`. Copies made in Pi are handled by Pi ([Forks and snapshots](#forks-and-snapshots)).
 - While the address finds its port itself (boxd's default), boxd may point it at a common web port something listens
   on, such as 5173. Closing a preview puts back that setting, not a port.
 - Restoring a checkpoint ends the commands Pi was running on the machine (the session says "the connection through
   the server closed"); kept terminals come back as they were at the checkpoint.
-- One machine per thing. A new machine per session, made from a snapshot or a fork, is not in this version: Pi Roam's
-  plugin API has no hook yet for a machine kind to make one at a session's start.
+- One machine per thing. A new machine made by itself at each session's start, from a snapshot or a fork, is not in
+  this version: Pi Roam's plugin API has no hook yet for a machine kind to make one then. Agents can make one with
+  their tools and move there.
 - A session's worker that reads its output too slowly (more than 64 MiB behind) loses its connection instead of growing
   the server's memory.
 - Every call to boxd has a time limit: 60 s, 180 s for a create, 120 s for a machine to run again after a wake or
@@ -169,6 +260,13 @@ session worker (no key)
   key. The worker never gets the key. When the agents lose Work, their connections close; after 10 minutes without
   Work (the session ended) the ticket is released, and a worker that gets Work back asks for a new one.
 - **One machine, one thing.** Attaching a machine another machine thing already holds is refused.
+- **Private previews.** Pi points the machine's main address at its gate: one Node.js file, uploaded and checked by its
+  SHA-256 (as pi-env is, and again by its systemd unit before every start), with its settings in a file only the
+  machine's user reads (the app's port, the address, the host name, and the key's SHA-256). Pi makes the key (256
+  random bits) for each preview opened and for New link, keeps it in the server's memory, and gives it only to the
+  Preview panel of a person with Edit on the machine. The gate compares in constant time, strips its cookie and its
+  paths before the app sees a request, limits headers to 16 KiB, times out, logs no request, and refuses other methods
+  on its own paths.
 - **Kept terminals.** pi-env keeps a terminal's program running on the machine under a scope Pi names. The plugin adds
   the machine's boxd id to every scope, so a fork or a machine made from a snapshot, which has its own id, never lists
   or reaches the terminals it got from its source. Hibernation, a checkpoint restore and a server restart keep the id,
@@ -191,6 +289,10 @@ session worker (no key)
 - A key must be at least 8 characters with no spaces. The plugin never lets the boxd SDK run without a key, which would
   make it read credentials from the server's environment (`BOXD_TOKEN`, `BOXD_API_KEY`, or on a boxd machine its
   metadata endpoint).
+- A private preview's key is never in the store, a command's arguments, a file on the machine, an agent's tool answer
+  or the transcript: the panel asks the server for the link, and the gate keeps only its SHA-256. The gate guards the
+  machine's main address from the internet, not the machine from its own agents, who run as its user with sudo. The live tests check
+  the machine's processes and the gate's settings for it.
 - The relay's socket is in a private folder (mode 0700) on Pi's server. Like Pi's own SSH sockets, it is no boundary
   between processes of the server's OS user.
 

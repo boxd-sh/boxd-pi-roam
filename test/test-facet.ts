@@ -4,6 +4,7 @@
 import { defineFacet } from "@earendil-works/pi-roam/v1";
 import { piEnvDaemons } from "@earendil-works/pi-roam/v1/server";
 import type { BoxdApi, BoxdPlace } from "../boxd-api.ts";
+import type { Fetcher } from "../preview.ts";
 import { servePlugin } from "../server.ts";
 
 /** What the facet's connections are made with: the test sets it, and reads the keys and places they got. */
@@ -12,7 +13,9 @@ export const testBoxd: {
 	made: { key: string; place: BoxdPlace }[];
 	/** The machine name prefix, as the server's environment gives it; a test may change it, as a restart would. */
 	prefix: string;
-} = { api: undefined, made: [], prefix: "t-" };
+	/** What answers a preview's address when it is checked. */
+	fetch: Fetcher;
+} = { api: undefined, made: [], prefix: "t-", fetch: () => Promise.resolve(new Response("", { status: 404 })) };
 
 export default defineFacet((host) =>
 	servePlugin(host, {
@@ -27,5 +30,6 @@ export default defineFacet((host) =>
 		},
 		extraLabels: { suite: "server" },
 		idleMs: 60_000,
+		fetch: (url, init) => testBoxd.fetch(url, init),
 	}),
 );

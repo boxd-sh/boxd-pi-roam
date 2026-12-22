@@ -1,7 +1,8 @@
 // The live preview on the server (see `preview.ts`): each machine thing's preview as Pi's port forwards see it (one
-// forward, `main`: the machine's main address), the carrier that gives Pi's port forwards (Settings, the agents' tools,
-// their cards) the boxd machine kind, the Preview panel's remote (`BoxdPreviews`, for a person with Edit on the
-// machine), and the page's frame sources: a boxd address may show in a frame of Pi's page.
+// forward, `main`: the machine's main address, public only when it is an open link), the carrier that gives Pi's port
+// forwards (Settings, the agents' tools, their cards) the boxd machine kind, the Preview panel's remote (`BoxdPreviews`,
+// for a person with Edit on the machine: the only way to a private preview's link), and the page's frame sources: a
+// boxd address may show in a frame of Pi's page. No forward, tool answer or transcript ever carries a preview's key.
 
 import {
 	type Admission,
@@ -101,15 +102,16 @@ export function servePreviews(host: FacetHost<PiRoamPrincipal>): void {
 				);
 				return forwardOfView(view);
 			},
-			setPublic: async (machine, request, _context) => {
+			// Pi's Settings, for a person (port forwards' Manage is for people only): a person's choice.
+			setPublic: async (machine, request, context) => {
 				const now = (await previewOf(machine)).forwards.value.forwards[0];
 				if (now === undefined || now.forward !== request.forward)
 					throw invalid("args", "boxd: no such preview", { message: messages.message("previewUnavailable") });
-				if (now.public !== request.public)
-					throw invalid("args", "boxd: Pi never changes the address's sign-in", {
-						message: messages.message("previewPrivate") as MessageData,
-					});
-				return now;
+				const view = await access.previewSetPublic(
+					{ thing: machine as string as BoxdMachineId, public: request.public },
+					context,
+				);
+				return forwardOfView(view);
 			},
 			close: async (machine, forward, context) => {
 				if (forward !== MAIN_FORWARD) return;
@@ -147,11 +149,12 @@ export function servePreviews(host: FacetHost<PiRoamPrincipal>): void {
 				attached: of.attached,
 				name: of.name,
 				asleep: self.derive([asleep], ([now]) => now),
+				// Private unless the preview on this port is public already: Make public is its own step.
 				open: async ({ port, attached, replace }, ctx) =>
-					access.previewOpen(
-						{ thing: machine, port, public: "as-is", by: { kind: "person", person }, attached, replace },
-						ctx,
-					),
+					access.previewOpen({ thing: machine, port, by: { kind: "person", person }, attached, replace }, ctx),
+				link: async (ctx) => access.previewLink({ thing: machine, fresh: false }, ctx),
+				newLink: async (ctx) => access.previewLink({ thing: machine, fresh: true }, ctx),
+				setPublic: async ({ public: open }, ctx) => access.previewSetPublic({ thing: machine, public: open }, ctx),
 				close: async (ctx) => {
 					await access.previewClose({ thing: machine }, ctx);
 					return null;
@@ -177,17 +180,21 @@ function forwardsOf(phase: string, made: boolean, preview: Preview | null): Mach
 	return { status: { kind: "unavailable", problem }, forwards };
 }
 
-/** A preview as Pi's port forwards show it: open to anyone unless boxd asks for a sign-in at the address. */
+/**
+ * A preview as Pi's port forwards show it: public only as an open link (not private, no boxd sign-in). `url` is the
+ * address alone: a private preview's key stays in the Preview panel.
+ */
 function forwardOfView(view: PreviewView): Forward {
 	const url = view.url;
+	const open = !view.signIn && !view.private;
 	return {
 		forward: MAIN_FORWARD as Forward["forward"],
 		port: view.port,
 		name: view.name,
-		public: !view.signIn,
+		public: open,
 		opened: openedOf(view.opened),
 		url,
-		publicUrl: view.signIn ? null : url,
+		publicUrl: open ? url : null,
 	};
 }
 

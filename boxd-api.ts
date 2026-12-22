@@ -24,6 +24,8 @@ export type BoxdMachineInfo = {
 	readonly labels: Readonly<Record<string, string>>;
 	/** Seconds idle before boxd hibernates it; 0: never. */
 	readonly hibernateAfter: number;
+	/** Its vCPUs (0: not known). */
+	readonly vcpu: number;
 };
 
 /**
@@ -65,6 +67,34 @@ export type BoxdCreate = {
 	readonly deleteAfter?: number;
 };
 
+/** What a fork is made with: its name and labels (merged over the source's), and its delete-after (0: none). */
+export type BoxdFork = {
+	readonly name: string;
+	readonly labels: Readonly<Record<string, string>>;
+	/** Seconds until boxd deletes it; 0: never (not the source's timer). */
+	readonly deleteAfter: number;
+};
+
+/** What a machine made from a snapshot is made with: the snapshot's name, the machine's name and labels. */
+export type BoxdRestore = {
+	readonly snapshot: string;
+	readonly name: string;
+	readonly labels: Readonly<Record<string, string>>;
+	/** Seconds until boxd deletes it; none: never. */
+	readonly deleteAfter?: number;
+};
+
+/** A snapshot of the org: its name, status (`pending`, `ready`, ...), size and when it was first saved (ms). */
+export type BoxdSnapshot = {
+	readonly id: string;
+	readonly name: string;
+	readonly status: string;
+	readonly sizeBytes: number;
+	readonly createdAt: number;
+	/** `local`, or `archived` (machines can't be made from it until it is local again). */
+	readonly storage: string;
+};
+
 /** boxd for one account: its key, org and region. */
 export type BoxdApi = {
 	get(id: string): Promise<BoxdMachineInfo>;
@@ -72,6 +102,17 @@ export type BoxdApi = {
 	list(labels?: Readonly<Record<string, string>>): Promise<BoxdMachineInfo[]>;
 	/** Makes an isolated machine; its idle hibernation is set apart (`setHibernateAfter`). */
 	create(params: BoxdCreate): Promise<BoxdMachineInfo>;
+	/** Forks machine `id`, isolated whatever the source is. Its memory, disk and running programs come along. */
+	fork(id: string, params: BoxdFork): Promise<BoxdMachineInfo>;
+	/** Makes an isolated machine from a snapshot (its size is the snapshot's). */
+	restore(params: BoxdRestore): Promise<BoxdMachineInfo>;
+	/** The org's snapshots in the region. */
+	snapshots(): Promise<BoxdSnapshot[]>;
+	/** One snapshot by name. */
+	snapshot(name: string): Promise<BoxdSnapshot>;
+	/** Saves a snapshot of running machine `id` under `name`; it answers before the snapshot is ready. */
+	saveSnapshot(id: string, name: string): Promise<BoxdSnapshot>;
+	deleteSnapshot(name: string): Promise<void>;
 	wake(id: string): Promise<void>;
 	start(id: string): Promise<void>;
 	hibernate(id: string): Promise<void>;
@@ -169,6 +210,50 @@ export function sdkApi(key: string, place: BoxdPlace, baseURL?: string): BoxdApi
 					),
 				CREATE_MS,
 			),
+		fork: (id, params) =>
+			call(
+				async () =>
+					infoOf(
+						await machines.fork(id, {
+							name: params.name,
+							labels: { ...params.labels },
+							// One-way at boxd: a fork of an isolated machine is isolated anyway.
+							isolated: true,
+							deleteAfter: params.deleteAfter,
+						}),
+					),
+				CREATE_MS,
+			),
+		restore: (params) =>
+			call(
+				async () =>
+					infoOf(
+						await machines.create({
+							...org,
+							fromSnapshot: params.snapshot,
+							name: params.name,
+							labels: { ...params.labels },
+							isolated: true,
+							...(params.deleteAfter === undefined ? {} : { deleteAfter: params.deleteAfter }),
+						}),
+					),
+				CREATE_MS,
+			),
+		snapshots: () => call(async () => (await boxd.snapshots.list(org)).map(snapshotOf)),
+		snapshot: (name) => call(async () => snapshotOf(await boxd.snapshots.get(name, org))),
+		saveSnapshot: (id, name) =>
+			call(async () => {
+				const saved = await boxd.snapshots.create(id, name);
+				return {
+					id: saved.id,
+					name: saved.name,
+					status: saved.status,
+					sizeBytes: 0,
+					createdAt: Date.now(),
+					storage: "local",
+				};
+			}, CREATE_MS),
+		deleteSnapshot: (name) => call(() => boxd.snapshots.delete(name, org)),
 		wake: (id) => call(() => machines.wake(id)),
 		start: (id) => call(() => machines.start(id)),
 		hibernate: (id) => call(() => machines.hibernate(id)),
@@ -206,6 +291,7 @@ function infoOf(machine: {
 	networking: { isolated: boolean };
 	labels: Record<string, string>;
 	idle: { hibernateAfter: number };
+	resources?: { vcpu: number };
 }): BoxdMachineInfo {
 	return {
 		id: machine.id,
@@ -215,6 +301,26 @@ function infoOf(machine: {
 		isolated: machine.networking.isolated,
 		labels: { ...machine.labels },
 		hibernateAfter: machine.idle.hibernateAfter,
+		vcpu: machine.resources?.vcpu ?? 0,
+	};
+}
+
+/** A snapshot as the SDK answers it, as the plugin keeps it. */
+function snapshotOf(snapshot: {
+	id: string;
+	name: string;
+	status: string;
+	sizeBytes: number;
+	createdAt: Date | null;
+	storage: string;
+}): BoxdSnapshot {
+	return {
+		id: snapshot.id,
+		name: snapshot.name,
+		status: snapshot.status,
+		sizeBytes: snapshot.sizeBytes,
+		createdAt: snapshot.createdAt?.getTime() ?? 0,
+		storage: snapshot.storage,
 	};
 }
 

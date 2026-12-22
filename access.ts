@@ -47,38 +47,49 @@ import { Secrets, valueUnavailable, withSecret } from "@earendil-works/pi-roam/v
 import { type BoxdApi, type BoxdMachineInfo, type BoxdPlace, BoxdProblem, problemOf, sdkApi } from "./boxd-api.ts";
 import {
 	AccountInput,
+	AGENT_LIMITS_DEFAULT,
+	AgentLimits,
+	AgentMachine,
 	BoxdAccount,
 	BoxdAccountId,
 	BoxdId,
 	BoxdMachine,
 	BoxdMachineId,
 	BoxdTarget,
-	CreateSettings,
+	type CreateSettings,
 	DraftAccount,
 	KeyHandle,
 	ListedMachine,
+	ListedSnapshot,
 	ListeningPort,
+	MachineInput,
 	type MachineSize,
+	MadeBy,
 	OrgName,
 	PreviewBy,
 	PreviewCheck,
 	PreviewView,
 	RegionName,
+	SnapshotName,
 	type TestResult,
 	TestResult as TestResultSchema,
 } from "./contract.ts";
 import { type DaemonFile, daemonFile, machineArch } from "./daemon.ts";
+import { GATE_PORT, stopGate } from "./gate.ts";
 import { messages } from "./messages.ts";
 import { machinesPlugin } from "./plugin.ts";
 import {
 	checkPreview,
 	closePreview,
 	type Fetcher,
+	keyOf,
+	linkOf,
 	listeningPorts,
 	openPreview,
 	type Preview,
 	type PreviewParts,
 	previewView,
+	setPreviewPublic,
 } from "./preview.ts";
 import { type OpenChannel, Relay, type Ticketed } from "./relay.ts";
 import { BoxdStore, type StoredAccount, type StoredMachine } from "./store.ts";
@@ -95,8 +106,8 @@ const DraftOf = obj({ workspace: WorkspaceId, account: DraftAccount });
 
 /** The plugin's writer: see the file's head. */
 export const BoxdAccess = machinesPlugin.local("access", {
-	// 2: boxdIdOf. 3: the previews.
-	version: 3,
+	// 2: boxdIdOf. 3: the previews. 4: private previews. 5: copies, agents' makes, snapshots.
+	version: 5,
 	params: {},
 	members: {
 		stageKey: method(obj({ person: PersonId, draft: DraftOf, key: str() }), KeyHandle),
@@ -115,7 +126,18 @@ export const BoxdAccess = machinesPlugin.local("access", {
 		),
 		machines: method(obj({ account: BoxdAccountId }), arr(ListedMachine)),
 		attach: method(obj({ thing: BoxdMachineId, account: BoxdAccountId, machine: BoxdId })),
-		planCreate: method(obj({ thing: BoxdMachineId, account: BoxdAccountId, settings: CreateSettings })),
+		/**
+		 * Plans a machine thing's make (`making`) by `madeBy` in `place`: a create, a fork or a machine from a snapshot.
+		 * Agents' makes are held to the connection's limits, counted and reserved here one at a time per connection.
+		 */
+		plan: method(obj({ thing: BoxdMachineId, place: WorkspaceId, input: MachineInput, madeBy: MadeBy })),
+		setAgents: method(obj({ thing: BoxdAccountId, limits: AgentLimits })),
+		agentMachines: method(obj({ thing: BoxdAccountId }), arr(AgentMachine)),
+		snapshots: method(obj({ account: BoxdAccountId }), arr(ListedSnapshot)),
+		saveSnapshot: method(obj({ thing: BoxdMachineId, name: SnapshotName, agents: bool() })),
+		/** Waits until the snapshot machine thing `thing` is saving is ready; its status then. */
+		snapshotDone: method(obj({ thing: BoxdMachineId }), str()),
+		deleteSnapshot: method(obj({ account: BoxdAccountId, name: SnapshotName })),
 		create: method(obj({ thing: BoxdMachineId })),
 		retryCreate: method(obj({ thing: BoxdMachineId })),
 		refresh: method(obj({ thing: BoxdMachineId })),
@@ -129,7 +151,7 @@ export const BoxdAccess = machinesPlugin.local("access", {
 			obj({
 				thing: BoxdMachineId,
 				port: int({ min: 1, max: 65535 }),
-				public: opt(union([bool(), lit("as-is")])),
+				public: opt(bool()),
 				by: PreviewBy,
 				attached: bool(),
 				replace: bool(),
@@ -144,6 +166,10 @@ export const BoxdAccess = machinesPlugin.local("access", {
 		previewPorts: method(obj({ thing: BoxdMachineId }), arr(ListeningPort)),
 		/** The machine's status at boxd now (`running`, `hibernated`, ...), read without waking it. */
 		previewStatus: method(obj({ thing: BoxdMachineId }), str()),
+		/** A private preview's link, with a new key when `fresh` (`preview.ts`, `linkOf`). */
+		previewLink: method(obj({ thing: BoxdMachineId, fresh: bool() }), str()),
+		/** Makes the preview public or private: a person's choice. */
+		previewSetPublic: method(obj({ thing: BoxdMachineId, public: bool() }), PreviewView),
 	},
 });
 
@@ -169,6 +195,23 @@ const READY_MS = 120_000;
 /** The labels every machine the plugin creates carries; `THING_LABEL` names the thing it was made for. */
 export const MANAGED_LABEL = "managed-by";
 export const THING_LABEL = "pi-roam-thing";
+/** The connection a machine agents made counts against (`none` on every other machine the plugin makes). */
+export const AGENT_LABEL = "pi-roam-agent";
+
+/** How long a snapshot may take to be ready before Pi stops following it. */
+const SNAPSHOT_MS = 15 * 60_000;
+
+/** The hibernate time of an agents' machine whose source never hibernates: agents' machines always do. */
+const AGENT_HIBERNATE_S = 30 * 60;
+
+/** The ports boxd's main address finds by itself, in its order, when it is not pinned to one. */
+const AUTO_PORTS: ReadonlySet<number> = new Set([80, 443, 8080, 8000, 3000, 5000, 5173]);
+
+/** Ports every boxd machine listens on by itself: not what a copy carried along. */
+const BOXD_PORTS: ReadonlySet<number> = new Set([14500]);
+
+/** vCPUs of each size, to hold agents to the connection's limit. */
+const VCPUS: Readonly<Record<MachineSize, number>> = { "1x4": 1, "2x8": 2, "4x16": 4, "8x32": 8 };
 
 /** vCPUs and memory of each size. */
 const SIZES: Readonly<Record<MachineSize, { vcpu: number; memory: string }>> = {
@@ -327,7 +370,7 @@ export function serveAccess(host: FacetHost<PiRoamPrincipal>, options: AccessOpt
 		const setAccountProblem = async (thing: string, problem: Problem | null, ctx: Context) => {
 			const now = await store.accounts.get(thing as BoxdAccountId, ctx);
 			if (now === undefined || sameProblem(now.problem, problem)) return;
-			await store.setAccount({ thing: thing as BoxdAccountId, account: { ...now, problem } }, ctx);
+			await store.patchAccount({ thing: thing as BoxdAccountId, patch: { problem } }, ctx);
 		};
 		/** The connection's client, made again after its key or place changed. */
 		const apiOf = async (account: string, ctx: Context): Promise<BoxdApi> => {
@@ -418,9 +461,20 @@ export function serveAccess(host: FacetHost<PiRoamPrincipal>, options: AccessOpt
 		const previewRecord = (thing: string, ctx: Context) => ({
 			read: async () => (await store.previews.get(thing as BoxdMachineId, ctx))?.preview ?? null,
 			write: async (preview: Preview | null) => {
+				// A preview that isn't private (or none) has no key: forgotten, so no old link ever opens it again.
+				if (preview === null || !preview.private) previewKeys.delete(thing);
 				await store.setPreview({ thing: thing as BoxdMachineId, preview: { preview } }, ctx);
 			},
+			keys: {
+				get: () => previewKeys.get(thing),
+				set: (key: string | undefined) => {
+					if (key === undefined) previewKeys.delete(thing);
+					else previewKeys.set(thing, key);
+				},
+			},
 		});
+		// Each private preview's key, by machine thing: in memory only, so a server restart makes new ones.
+		const previewKeys = new Map<string, string>();
 		// One preview change at a time per machine thing (open, close, a removal's close, a delete's forgetting): two at
 		// once could leave the address on a port with no preview in Pi, or lose a close.
 		const previewTurns = new Map<string, Promise<unknown>>();
@@ -440,7 +494,7 @@ export function serveAccess(host: FacetHost<PiRoamPrincipal>, options: AccessOpt
 			if ((await record.read()) === null) return;
 			const machine = await machineOf(thing, ctx);
 			if (machine.boxd === null || machine.phase === "deleted") return record.write(null);
-			await closePreview({ api: await apiOf(machine.account, ctx), id: machine.boxd.id, ...record });
+			await closePreview({ api: await apiOf(machine.account, ctx), id: machine.boxd.id, ...record }, log);
 		};
 		/** Records a failure on the machine (and on its connection when it is the key's). */
 		const report = async (thing: string, account: string, error: unknown, ctx: Context) => {
@@ -512,6 +566,16 @@ export function serveAccess(host: FacetHost<PiRoamPrincipal>, options: AccessOpt
 			);
 		self.onLive(async (ctx) => {
 			live.resolve(ctx);
+			// Snapshots a restart left saving are followed again until ready or failed.
+			void store
+				.savingSnapshots({}, ctx)
+				.then(async (saving) => {
+					for (const thing of saving) {
+						const machine = await store.machines.get(thing, ctx);
+						if (machine !== undefined) followAgain(thing, machine);
+					}
+				})
+				.catch((error: unknown) => log(`boxd: reading the snapshots being saved failed: ${String(error)}`));
 			await untilAborted(ctx);
 			for (const { api } of clients.values()) void api.close();
 			clients.clear();
@@ -560,13 +624,24 @@ export function serveAccess(host: FacetHost<PiRoamPrincipal>, options: AccessOpt
 				};
 			}
 		};
-		/** Creates machine thing `thing` at boxd, or adopts the one an earlier try made (found by its label and name). */
+		/**
+		 * Creates machine thing `thing` at boxd (a new machine, a fork or one from a snapshot), or adopts the one an
+		 * earlier try made (found by its label and name).
+		 */
 		const createMachine = async (thing: string, ctx: Context): Promise<void> => {
 			const machine = await machineOf(thing, ctx);
-			if (machine.phase !== "creating" || machine.settings === null) return;
-			const api = await apiOf(machine.account, ctx);
+			if (machine.phase !== "creating") return;
 			const settings = machine.settings;
-			const labels = { ...options.extraLabels, [MANAGED_LABEL]: "pi-roam", [THING_LABEL]: thing };
+			const copy = machine.copy;
+			if (settings === null && copy === null) return;
+			const api = await apiOf(machine.account, ctx);
+			// Every label set, also over what a fork or a snapshot's machine inherits from its source.
+			const labels = {
+				...options.extraLabels,
+				[MANAGED_LABEL]: "pi-roam",
+				[THING_LABEL]: thing,
+				[AGENT_LABEL]: machine.madeBy?.kind === "agent" ? machine.account : "none",
+			};
 			// The name planned at the make: a prefix changed since (a server restarted with another one) changes nothing.
 			const name = machine.plannedName ?? machineNameFor(options.namePrefix ?? "pi-roam-", thing);
 			// By its name as well as its label: a fork, or a machine made from a snapshot, carries the label too.
@@ -578,22 +653,40 @@ export function serveAccess(host: FacetHost<PiRoamPrincipal>, options: AccessOpt
 						m.status !== "destroyed" &&
 						m.status !== "failed",
 				);
+			const hours = copy === null ? settings?.deleteAfterHours : copy.deleteAfterHours;
 			let made = await found();
 			if (made === undefined) {
 				try {
-					made = await api.create({
-						name,
-						labels,
-						...SIZES[settings.size],
-						hibernateAfter: settings.hibernateAfterMinutes * 60,
-						...(settings.deleteAfterHours === undefined ? {} : { deleteAfter: settings.deleteAfterHours * 3600 }),
-					});
+					if (copy === null && settings !== null)
+						made = await api.create({
+							name,
+							labels,
+							...SIZES[settings.size],
+							hibernateAfter: settings.hibernateAfterMinutes * 60,
+							...(hours === undefined ? {} : { deleteAfter: hours * 3600 }),
+						});
+					else if (copy?.kind === "fork")
+						// Never the source's timer: the fork gets what was asked (none: 0).
+						made = await forkSettled(api, copy.ref, {
+							name,
+							labels,
+							deleteAfter: hours === undefined ? 0 : hours * 3600,
+						});
+					else if (copy !== null)
+						// Explicit, as for a fork: none asked is none (0), never a timer the snapshot carried.
+						made = await api.restore({
+							snapshot: copy.ref,
+							name,
+							labels,
+							deleteAfter: hours === undefined ? 0 : hours * 3600,
+						});
 				} catch (error) {
 					// The create may have happened even though its answer was lost: look again before calling it failed.
 					made = await found().catch(() => undefined);
 					if (made === undefined) throw error;
 				}
 			}
+			if (made === undefined) return;
 			const facts = { id: made.id, name: made.name, region: made.region, status: made.status };
 			// A thing removed while its create ran leaves a machine nobody can reach from Pi: it goes (`forgetMachine`
 			// does it when the removal comes after this point).
@@ -604,11 +697,31 @@ export function serveAccess(host: FacetHost<PiRoamPrincipal>, options: AccessOpt
 			justMade.set(thing, { api, made });
 			// Recorded before anything else can fail, so its name shows and Delete at boxd can reach it.
 			await setMachine(thing, { boxd: facts }, ctx);
+			if (machine.madeBy?.kind === "agent") await noteAgentMade(machine.account, thing, made, ctx);
 			// Set apart from the create, so a machine adopted from an earlier try gets it too.
-			const hibernateAfter = settings.hibernateAfterMinutes * 60;
+			const hibernateAfter = copy === null ? (settings?.hibernateAfterMinutes ?? 0) * 60 : copy.hibernateAfter;
 			if (made.hibernateAfter !== hibernateAfter) {
 				await api.setHibernateAfter(made.id, hibernateAfter);
 				made = { ...made, hibernateAfter };
+			}
+			let listening = copy?.listening ?? null;
+			let closed = copy?.closed ?? false;
+			if (copy !== null && listening === null) {
+				// A copy's address must not show what it reached on the source (a preview). The source's gate came along
+				// with its memory and disk: it is stopped and removed here (a private preview is the source's alone).
+				const route = await api.route(made.id);
+				const gated = (await stopGate(api, made.id)) || (!route.auto && route.port === GATE_PORT);
+				listening = await listeningPorts(api, made.id)
+					.then((ports) => ports.filter((one) => !BOXD_PORTS.has(one.port) && one.port !== GATE_PORT))
+					.catch(() => null);
+				// Back to the port boxd finds, unless the source's preview was private and an app here listens where
+				// boxd would find it: then the address points at the gate's port, where nothing answers now. Decided
+				// by the gate the copy carried, whatever its address came back as (a snapshot's machine may come back
+				// with its address finding its port itself).
+				const exposed = listening?.some((one) => !one.loopback && AUTO_PORTS.has(one.port)) ?? true;
+				closed = gated && exposed;
+				if (closed && (route.auto || route.port !== GATE_PORT)) await api.setRoutePort(made.id, GATE_PORT);
+				if (!route.auto && !closed) await api.setRoutePort(made.id, "auto");
 			}
 			await setMachine(
 				thing,
@@ -617,11 +730,224 @@ export function serveAccess(host: FacetHost<PiRoamPrincipal>, options: AccessOpt
 					problem: null,
 					boxd: { id: made.id, name: made.name, region: made.region, status: made.status },
 					hibernateAfter: made.hibernateAfter,
+					...(copy === null ? {} : { copy: { ...copy, listening, closed } }),
 				},
 				ctx,
 			);
 			// Ready: from here a removal keeps the machine at boxd, as for any machine Pi made.
 			justMade.delete(thing);
+		};
+		/** Notes in the connection's ledger that boxd made machine `made` for the agents' thing `thing`. */
+		const noteAgentMade = (account: string, thing: string, made: BoxdMachineInfo, ctx: Context) =>
+			agentTurn(account, async () => {
+				const now = await accountOf(account, ctx);
+				const agentMade = now.agentMade.map((entry) =>
+					entry.thing === thing ? { ...entry, boxd: made.id, name: made.name } : entry,
+				);
+				await store.setAgentMade({ thing: account as BoxdAccountId, agentMade }, ctx);
+			});
+		// One agents' make at a time per connection: the count and the reservation are one step, so calls at the same
+		// time can't pass the maximum together. The ledger is stored, so a restart keeps the count.
+		const agentTurns = new Map<string, Promise<unknown>>();
+		const agentTurn = <T>(account: string, change: () => Promise<T>): Promise<T> => {
+			const before = agentTurns.get(account) ?? Promise.resolve();
+			const mine = before.catch(() => undefined).then(change);
+			agentTurns.set(account, mine);
+			const done = () => {
+				if (agentTurns.get(account) === mine) agentTurns.delete(account);
+			};
+			mine.then(done, done);
+			return mine;
+		};
+		/**
+		 * The connection's ledger of agents' machines that still count: reserved and not made yet (for a while), or
+		 * made and still at boxd. Machines at boxd labelled for the connection that the ledger lost count too.
+		 */
+		const agentsCounted = async (account: string, ctx: Context) => {
+			const api = await apiOf(account, ctx);
+			const atBoxd = (await api.list({ [AGENT_LABEL]: account })).filter(
+				(m) => m.labels[AGENT_LABEL] === account && m.status !== "destroyed",
+			);
+			// Read after boxd answered: a switch-off or a new limit set meanwhile decides.
+			const stored = await accountOf(account, ctx);
+			const ids = new Set(atBoxd.map((m) => m.id));
+			const kept: typeof stored.agentMade = [];
+			for (const entry of stored.agentMade) {
+				if (entry.boxd !== "") {
+					if (ids.has(entry.boxd)) kept.push(entry);
+					continue;
+				}
+				// Not made yet: held while its thing is being made, or its create failed and may be tried again. A thing
+				// removed meanwhile has its new machine deleted, so it holds nothing.
+				const phase = (await store.machines.get(entry.thing as BoxdMachineId, ctx))?.phase;
+				if (phase === "creating" || phase === "failed") kept.push(entry);
+			}
+			const known = new Set(kept.map((entry) => entry.boxd));
+			const lost = atBoxd
+				.filter((m) => !known.has(m.id))
+				.map((m) => ({ thing: m.labels[THING_LABEL] ?? "", boxd: m.id, name: m.name, session: "", at: 0 }));
+			return { stored, kept, counted: [...kept, ...lost] };
+		};
+		/** Plans a machine thing's make: see `plan`. */
+		const planMachine = async (
+			thing: string,
+			place: string,
+			input: MachineInput,
+			madeBy: MadeBy,
+			ctx: Context,
+		): Promise<void> => {
+			if (input.kind === "attach") throw refuse("agentsNoAttach", "attach through plan");
+			// The key must be in the vault before the thing is made: a create can't start without it.
+			const api = await apiOf(input.account, ctx);
+			const agents = madeBy.kind === "agent";
+			let settings: CreateSettings | null = null;
+			let copy: StoredMachine["copy"] = null;
+			// A fork's vCPUs are its source's.
+			let sourceVcpu = 0;
+			if (input.kind === "create") settings = input.settings;
+			else if (input.kind === "fork") {
+				const source = await store.machines.get(input.source as BoxdMachineId, ctx);
+				if (source === undefined || source.account !== input.account)
+					throw refuse("forkSource", `no machine ${input.source} of this connection`);
+				if (!agents && source.origin !== "created" && input.attached !== true)
+					throw refuse("forkAsk", "a fork of an attached machine needs the person's yes");
+				if (agents && source.origin !== "created")
+					throw refuse(
+						"agentsAttached",
+						"agents may not fork a machine Pi didn't create: ask a person to fork it",
+					);
+				const id = boxdIdIn(source);
+				// Read, never woken: a fork of a sleeping machine leaves it asleep.
+				const facts = await api.get(id);
+				sourceVcpu = facts.vcpu;
+				copy = {
+					kind: "fork",
+					ref: id,
+					name: facts.name,
+					hibernateAfter: facts.hibernateAfter,
+					...(input.deleteAfterHours === undefined ? {} : { deleteAfterHours: input.deleteAfterHours }),
+					listening: null,
+					closed: false,
+				};
+			} else {
+				const snapshot = await api.snapshot(input.snapshot);
+				copy = {
+					kind: "snapshot",
+					ref: snapshot.name,
+					name: snapshot.name,
+					hibernateAfter: input.hibernateAfterMinutes * 60,
+					...(input.deleteAfterHours === undefined ? {} : { deleteAfterHours: input.deleteAfterHours }),
+					listening: null,
+					closed: false,
+				};
+			}
+			const record = async (): Promise<void> => {
+				await store.setMachine(
+					{
+						thing: thing as BoxdMachineId,
+						machine: {
+							account: input.account,
+							origin: "created",
+							boxd: null,
+							settings,
+							phase: "creating",
+							problem: null,
+							plannedName: machineNameFor(options.namePrefix ?? "pi-roam-", thing),
+							place,
+							madeBy,
+							copy,
+							snapshot: null,
+						},
+					},
+					ctx,
+				);
+			};
+			if (madeBy.kind !== "agent") return record();
+			// Agents: their limits, always isolated (every machine Pi makes is), always hibernating.
+			await agentTurn(input.account, async () => {
+				const { stored, kept, counted } = await agentsCounted(input.account, ctx);
+				const limits = stored.agents;
+				if (!limits.on)
+					throw refuse(
+						"agentsOff",
+						"agents may not create machines with this connection: ask a person to switch on Agents can create machines in its Settings",
+					);
+				if (counted.length >= limits.max)
+					throw refuse(
+						"agentsFull",
+						`agents made ${counted.length} machines with this connection that still exist; the maximum is ${limits.max}. Work on one of them (boxd__machines__machine__list names them), or ask a person to delete one or raise the maximum in the connection's Settings`,
+					);
+				if (settings !== null) {
+					if (VCPUS[settings.size] > VCPUS[limits.size])
+						throw refuse(
+							"agentsTooBig",
+							`the largest size agents may create is ${limits.size}: ask for that or smaller`,
+						);
+					settings = {
+						size: settings.size,
+						hibernateAfterMinutes: settings.hibernateAfterMinutes > 0 ? settings.hibernateAfterMinutes : 30,
+						...(limits.deleteAfterHours === null ? {} : { deleteAfterHours: limits.deleteAfterHours }),
+					};
+				}
+				if (copy !== null && sourceVcpu > VCPUS[limits.size])
+					throw refuse(
+						"agentsTooBig",
+						`this machine has ${sourceVcpu} vCPUs, more than agents may make with this connection (${limits.size}): ask a person to fork it`,
+					);
+				if (copy !== null)
+					copy = {
+						...copy,
+						hibernateAfter: copy.hibernateAfter > 0 ? copy.hibernateAfter : AGENT_HIBERNATE_S,
+						...(limits.deleteAfterHours === null ? {} : { deleteAfterHours: limits.deleteAfterHours }),
+					};
+				await store.setAgentMade(
+					{
+						thing: input.account,
+						agentMade: [...kept, { thing, boxd: "", name: "", session: madeBy.session, at: Date.now() }],
+					},
+					ctx,
+				);
+				await record();
+			});
+		};
+		/** Follows snapshot `name` of machine thing `thing` until it is ready, failed or too late. */
+		const followSnapshot = async (thing: string, account: string, name: string, started: number) => {
+			const own = await live.promise;
+			const set = (status: "ready" | "failed", problem: Problem | null) =>
+				setMachine(thing, { snapshot: { name, status, at: started, problem } }, own);
+			for (;;) {
+				await sleep(2_000, own);
+				try {
+					const now = await (await apiOf(account, own)).snapshot(name);
+					if (now.status === "ready") return set("ready", null);
+					if (now.status === "failed" || now.status === "error")
+						return set(
+							"failed",
+							problemFor(new BoxdProblem("refused", `the snapshot's status is ${now.status}`)),
+						);
+				} catch (error) {
+					if (!passing(error)) return set("failed", problemFor(error));
+				}
+				if (Date.now() - started > SNAPSHOT_MS)
+					return set(
+						"failed",
+						problemFor(new BoxdProblem("timedOut", "the snapshot was not ready in 15 minutes")),
+					);
+			}
+		};
+		const snapshotFollows = new Map<string, Promise<unknown>>();
+		/** Follows a snapshot being saved, once per machine thing at a time. */
+		const followSave = (thing: string, account: string, name: string, started: number) => {
+			if (snapshotFollows.has(thing)) return;
+			const following = followSnapshot(thing, account, name, started)
+				.catch((error: unknown) => log(`boxd: following snapshot ${name} failed: ${String(error)}`))
+				.finally(() => snapshotFollows.delete(thing));
+			snapshotFollows.set(thing, following);
+		};
+		/** Follows again a snapshot a restart left saving. */
+		const followAgain = (thing: string, machine: StoredMachine) => {
+			if (machine.snapshot?.status === "saving")
+				followSave(thing, machine.account, machine.snapshot.name, machine.snapshot.at);
 		};
 		/**
 		 * `createMachine`, its failure recorded. After the make (`made`, which Pi retries) a passing failure is thrown to
@@ -663,6 +989,9 @@ export function serveAccess(host: FacetHost<PiRoamPrincipal>, options: AccessOpt
 								keySavedAt: Date.now(),
 								revision: 1,
 								problem: null,
+								agents: { ...AGENT_LIMITS_DEFAULT },
+								agentMade: [],
+								snapshotsMade: [],
 							},
 						},
 						ctx,
@@ -681,21 +1010,34 @@ export function serveAccess(host: FacetHost<PiRoamPrincipal>, options: AccessOpt
 						await secrets.replace({ thing, token: now.token, value: key }, ctx);
 						token = now.token;
 					} else token = await secrets.put({ thing, value: key }, ctx);
-					const base = now ?? { org: "", region: "", revision: 0 };
-					await store.setAccount(
-						{
-							thing,
-							account: {
-								org: base.org,
-								region: base.region,
-								token,
-								keySavedAt: Date.now(),
-								revision: base.revision + 1,
-								problem: null,
+					// Only the key's fields: what changed meanwhile (the agents' ledger, snapshots) stays.
+					const fresh = await store.accounts.get(thing, ctx);
+					if (fresh === undefined)
+						await store.setAccount(
+							{
+								thing,
+								account: {
+									org: "",
+									region: "",
+									token,
+									keySavedAt: Date.now(),
+									revision: 1,
+									problem: null,
+									agents: { ...AGENT_LIMITS_DEFAULT },
+									agentMade: [],
+									snapshotsMade: [],
+								},
 							},
-						},
-						ctx,
-					);
+							ctx,
+						);
+					else
+						await store.patchAccount(
+							{
+								thing,
+								patch: { token, keySavedAt: Date.now(), revision: fresh.revision + 1, problem: null },
+							},
+							ctx,
+						);
 				} finally {
 					key.fill(0);
 				}
@@ -704,10 +1046,7 @@ export function serveAccess(host: FacetHost<PiRoamPrincipal>, options: AccessOpt
 			},
 			setPlace: async ({ thing, org, region }, ctx) => {
 				const now = await accountOf(thing, ctx);
-				await store.setAccount(
-					{ thing, account: { ...now, org, region, revision: now.revision + 1, problem: null } },
-					ctx,
-				);
+				await store.patchAccount({ thing, patch: { org, region, revision: now.revision + 1, problem: null } }, ctx);
 				await restartAccount(thing, ctx);
 				return null;
 			},
@@ -775,30 +1114,145 @@ export function serveAccess(host: FacetHost<PiRoamPrincipal>, options: AccessOpt
 							phase: "ready",
 							problem: null,
 							hibernateAfter: facts.hibernateAfter,
+							place: "",
+							madeBy: null,
+							copy: null,
+							snapshot: null,
 						},
 					},
 					ctx,
 				);
 				return null;
 			},
-			planCreate: async ({ thing, account, settings }, ctx) => {
-				// The key must be in the vault before the thing is made: a create can't start without it.
-				await apiOf(account, ctx);
-				await store.setMachine(
-					{
-						thing,
-						machine: {
-							account,
-							origin: "created",
-							boxd: null,
-							settings,
-							phase: "creating",
-							problem: null,
-							plannedName: machineNameFor(options.namePrefix ?? "pi-roam-", thing),
-						},
-					},
-					ctx,
-				);
+			plan: async ({ thing, place, input, madeBy }, ctx) => {
+				if (madeBy.kind === "agent" && input.kind === "snapshot")
+					throw refuse("agentsNoSnapshotMake", "agents make machines new or as forks");
+				await planMachine(thing, place, input, madeBy, ctx);
+				return null;
+			},
+			setAgents: async ({ thing, limits }, ctx) => {
+				await accountOf(thing, ctx);
+				await store.patchAccount({ thing, patch: { agents: limits } }, ctx);
+				return null;
+			},
+			agentMachines: async ({ thing }, ctx) => {
+				const { counted } = await agentsCounted(thing, ctx);
+				return counted.map(({ thing, name, session, at }) => ({ thing, name, session, at }));
+			},
+			snapshots: async ({ account }, ctx) => {
+				const stored = await accountOf(account, ctx);
+				const listed = await (await apiOf(account, ctx)).snapshots();
+				return listed
+					.map((one) => ({
+						name: one.name,
+						status: one.status,
+						sizeBytes: one.sizeBytes,
+						createdAt: one.createdAt,
+						storage: one.storage,
+						mine: stored.snapshotsMade.some(
+							(made) =>
+								made.name === one.name &&
+								(made.id === one.id || (made.id === "" && one.createdAt >= made.at - 60_000)),
+						),
+					}))
+					.sort((a, b) => b.createdAt - a.createdAt);
+			},
+			saveSnapshot: async ({ thing, name, agents }, ctx) => {
+				const machine = await machineOf(thing, ctx);
+				const id = boxdIdIn(machine);
+				if (agents) {
+					const stored = await accountOf(machine.account, ctx);
+					if (!stored.agents.on)
+						throw refuse(
+							"agentsOff",
+							"agents may not save snapshots with this connection: ask a person to switch on Agents can create machines in its Settings",
+						);
+					if (machine.origin !== "created")
+						throw refuse(
+							"agentsAttached",
+							"agents may not save a snapshot of a machine Pi didn't create: ask a person to save it",
+						);
+				}
+				// One at a time per machine; one left saving by a restart is followed again, and one older than its limit
+				// no longer holds the machine.
+				const busy = (now: StoredMachine) => {
+					if (now.snapshot?.status === "saving" && Date.now() - now.snapshot.at < SNAPSHOT_MS) {
+						followAgain(thing, now);
+						throw refuse("snapshotBusy", "a snapshot is being saved");
+					}
+				};
+				busy(machine);
+				const api = await apiOf(machine.account, ctx);
+				// A snapshot needs a running machine.
+				await awake(api, id);
+				const account = machine.account as BoxdAccountId;
+				// One save at a time per connection: the name's check, the entry and the save are one step, so two saves
+				// of one name can't both pass (a save over a name makes a new version of that snapshot).
+				const started = await agentTurn(`snapshots ${account}`, async () => {
+					// Read again in the turn: another save of this machine may have started meanwhile.
+					busy(await machineOf(thing, ctx));
+					const listed = await api.snapshots();
+					const stored = await accountOf(account, ctx);
+					if (listed.some((one) => one.name === name) || stored.snapshotsMade.some((one) => one.name === name))
+						throw refuse("snapshotTaken", `a snapshot ${name} exists`);
+					if (agents) {
+						const theirs = stored.snapshotsMade.filter(
+							(made) => made.agent && listed.some((one) => one.name === made.name),
+						).length;
+						if (theirs >= stored.agents.maxSnapshots)
+							throw refuse(
+								"agentsSnapshotsFull",
+								`agents saved ${theirs} snapshots with this connection that still exist; the maximum is ${stored.agents.maxSnapshots}. Ask a person to delete one in the connection's Settings or raise the maximum`,
+							);
+					}
+					const at = Date.now();
+					// Kept before the save: an answer that is lost leaves a snapshot Pi still knows as its own.
+					await store.addSnapshotMade({ thing: account, made: { name, id: "", at, agent: agents } }, ctx);
+					try {
+						const saved = await api.saveSnapshot(id, name);
+						await store.addSnapshotMade({ thing: account, made: { name, id: saved.id, at, agent: agents } }, ctx);
+					} catch (error) {
+						// The save may have happened: the name was free a moment ago, so a snapshot of it now is this one.
+						// Only boxd's "no such snapshot" drops the entry; any other failure keeps it (its id unknown).
+						const there = await api.snapshot(name).then(
+							(found) => found,
+							(lookup: unknown) => (problemOf(lookup).code === "notFound" ? null : undefined),
+						);
+						if (there === null) await store.removeSnapshotMade({ thing: account, name }, ctx);
+						else if (there !== undefined)
+							await store.addSnapshotMade(
+								{ thing: account, made: { name, id: there.id, at, agent: agents } },
+								ctx,
+							);
+						if (there === null || there === undefined) throw error;
+					}
+					// Saving, before the turn ends: a second save of this machine sees it.
+					await setMachine(thing, { snapshot: { name, status: "saving", at, problem: null } }, await live.promise);
+					return at;
+				});
+				followSave(thing, machine.account, name, started);
+				return null;
+			},
+			snapshotDone: async ({ thing }, ctx) => {
+				followAgain(thing, await machineOf(thing, ctx));
+				const follow = snapshotFollows.get(thing);
+				if (follow !== undefined) await Promise.race([follow, untilAborted(ctx)]);
+				return (await machineOf(thing, ctx)).snapshot?.status ?? "none";
+			},
+			deleteSnapshot: async ({ account, name }, ctx) => {
+				const stored = await accountOf(account, ctx);
+				const made = stored.snapshotsMade.find((one) => one.name === name);
+				if (made === undefined) throw refuse("notOurSnapshot", `snapshot ${name} was not saved by this Pi`);
+				const api = await apiOf(account, ctx);
+				const now = await api.snapshot(name).catch((error: unknown) => {
+					if (problemOf(error).code === "notFound") return undefined;
+					throw error;
+				});
+				// One whose save answer was lost has no id: it is this Pi's when boxd made it after the save began.
+				const ours = made.id === "" ? now === undefined || now.createdAt >= made.at - 60_000 : now?.id === made.id;
+				if (now !== undefined && !ours) throw refuse("notOurSnapshot", `snapshot ${name} at boxd is another one`);
+				if (now !== undefined) await api.deleteSnapshot(name);
+				await store.removeSnapshotMade({ thing: account, name }, ctx);
 				return null;
 			},
 			create: async ({ thing }, ctx) => {
@@ -911,7 +1365,26 @@ export function serveAccess(host: FacetHost<PiRoamPrincipal>, options: AccessOpt
 				const parts = await previewParts(thing, ctx);
 				const preview = await parts.read();
 				if (preview === null) return { listening: "unknown", answer: null, details: "no preview" };
-				const found = await checkPreview(parts, preview, options.fetch ?? fetch);
+				// The gate put right in the machine's preview turn: never beside an open, a close or a switch.
+				let key: string | undefined;
+				if (preview.private) {
+					try {
+						key = await previewTurn(thing, async () => {
+							const now = await parts.read();
+							if (now === null || !now.private || now.port !== preview.port) return undefined;
+							await parts.wake();
+							return keyOf(parts, now);
+						});
+					} catch (error) {
+						return {
+							listening: "unknown",
+							answer: null,
+							details: error instanceof Error ? error.message : String(error),
+						};
+					}
+					if (key === undefined) return { listening: "unknown", answer: null, details: "the preview changed" };
+				}
+				const found = await checkPreview(parts, preview, options.fetch ?? fetch, key);
 				// The app's title for the panel's tab, kept with the preview while it is the same one.
 				const title = found.answer?.title ?? "";
 				if (title !== "" && title !== preview.title) {
@@ -931,6 +1404,10 @@ export function serveAccess(host: FacetHost<PiRoamPrincipal>, options: AccessOpt
 				const id = boxdIdIn(machine);
 				return (await (await apiOf(machine.account, ctx)).get(id)).status;
 			},
+			previewLink: async ({ thing, fresh }, ctx) =>
+				previewTurn(thing, async () => linkOf(await previewParts(thing, ctx), fresh)),
+			previewSetPublic: async ({ thing, public: open }, ctx) =>
+				previewTurn(thing, async () => previewView(await setPreviewPublic(await previewParts(thing, ctx), open))),
 			previewWake: async ({ thing }, ctx) => {
 				await (await previewParts(thing, ctx)).wake();
 				return null;
@@ -959,6 +1436,30 @@ export function serveAccess(host: FacetHost<PiRoamPrincipal>, options: AccessOpt
 			},
 		};
 	});
+}
+
+/**
+ * A fork of `source`: boxd refuses one while the source is going to sleep, so then it waits until the source sleeps
+ * (never waking it) and forks once more.
+ */
+export async function forkSettled(
+	api: BoxdApi,
+	source: string,
+	params: Parameters<BoxdApi["fork"]>[1],
+	waitMs = 90_000,
+	stepMs = 2_000,
+): Promise<BoxdMachineInfo> {
+	try {
+		return await api.fork(source, params);
+	} catch (error) {
+		const problem = problemOf(error);
+		if (problem.code !== "conflict" || !/hibernat/i.test(problem.details)) throw error;
+		for (const end = Date.now() + waitMs; Date.now() < end; ) {
+			await new Promise((resolve) => setTimeout(resolve, stepMs));
+			if ((await api.get(source)).status === "hibernated") break;
+		}
+		return api.fork(source, params);
+	}
 }
 
 /** Whether a failure may pass (boxd not reachable or busy now): what is worth trying again. */

@@ -15,6 +15,7 @@ import {
 import { MachineSettingsExtras } from "@earendil-works/pi-roam/v1/web/environments";
 import { useState } from "react";
 import type { BoxdMachine } from "./contract.ts";
+import { ForkSection, MadeLines, SnapshotSection } from "./machine-copies.tsx";
 import { messages } from "./messages.ts";
 import { ProblemLine } from "./problem-line.tsx";
 
@@ -28,6 +29,7 @@ export function MachineSettings({ workspace, thing, readOnly, held }: ThingSetti
 	const phase = useWatch(edit?.phase);
 	const settings = useWatch(edit?.settings);
 	const problem = useWatch(edit?.problem);
+	const copied = useWatch(edit?.copiedFrom);
 	const acting = useAction(edit);
 	const deleting = useAction(remove);
 	const [typed, setTyped] = useState("");
@@ -37,7 +39,9 @@ export function MachineSettings({ workspace, thing, readOnly, held }: ThingSetti
 	const gone = phase === "deleted" && boxd?.status === "destroyed";
 	const phaseLine =
 		phase === "creating"
-			? t("phaseCreating")
+			? copied?.kind === "snapshot"
+				? `${t("phaseCreating")} ${t("snapshotSlow")}`
+				: t("phaseCreating")
 			: phase === "failed"
 				? t("phaseFailed")
 				: phase === "deleted"
@@ -55,6 +59,7 @@ export function MachineSettings({ workspace, thing, readOnly, held }: ThingSetti
 					</Text>
 				)}
 				<Text data-boxd-origin={origin}>{origin === "created" ? t("created") : t("attached")}</Text>
+				<MadeLines edit={edit} />
 				{settings === null || settings === undefined ? null : (
 					<Text data-boxd-created-settings>
 						{t(`size${settings.size}`)} ·{" "}
@@ -94,6 +99,12 @@ export function MachineSettings({ workspace, thing, readOnly, held }: ThingSetti
 					</Stack>
 				)}
 				<ErrorLine text={acting.error} />
+				{readOnly || phase !== "ready" || boxd === null || boxd === undefined ? null : (
+					<>
+						<ForkSection attached={origin !== "created"} edit={edit} name={boxd.name} />
+						<SnapshotSection edit={edit} name={boxd.name} />
+					</>
+				)}
 				<Text color="secondary">
 					{gone
 						? t("removeDeleted")

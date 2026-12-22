@@ -1,6 +1,10 @@
 // The Preview panel on page stand-ins:
 // - nothing open: "Preview an app", the ports listening now as chips (read once), a port, Open preview, and the line
-//   that anyone with the link can open the app; a machine Pi didn't make asks first;
+//   that it opens private; a machine Pi didn't make asks first;
+// - private: the lock chip "Private" with Copy private link (and who can open it), New link and Make public (asked
+//   once); the frame loads the private link (the path after `?to=`); an agent's ask to make it public shows a line with
+//   Make public and Keep private; a browser that keeps the gate's cookie out of the frame gets the new tab; an app on
+//   127.0.0.1 shows (the gate reaches it); a public preview's menu offers Make private;
 // - open: one bar (boxd's mark, the port chip, the path, the link's chip, reload, new tab, the "…" menu with Copy link,
 //   Change port and Close preview), the app's frame under it; the path loads on Enter; switching port asks first;
 // - in the app's place: Wake while the machine sleeps (never boxd's check), the new tab behind a sign-in, the command for
@@ -30,11 +34,15 @@ const OPEN: PreviewView = {
 	port: 5173,
 	url: URL_,
 	signIn: false,
+	private: false,
+	askPublic: false,
 	opened: { kind: "person", person: "p" },
 	name: "",
 	title: "",
 	at: Date.now(),
 };
+const PRIVATE: PreviewView = { ...OPEN, private: true };
+const LINK = `${URL_}/__boxd-pi/open#k1`;
 
 let page: PageStandIns | undefined;
 afterEach(async () => {
@@ -55,6 +63,7 @@ type Options = {
 async function standIn(options: Options, render: () => import("react").ReactNode) {
 	const opened: Opening[] = [];
 	const calls: string[] = [];
+	let links = 1;
 	let preview: Writable<PreviewView | null> | undefined;
 	let asleep: Writable<boolean | null> | undefined;
 	const on = await pageStandIns(
@@ -76,7 +85,7 @@ async function standIn(options: Options, render: () => import("react").ReactNode
 									asleep: self.derive([asleep], ([now]) => now),
 									open: async (request) => {
 										opened.push(request);
-										const view: PreviewView = { ...OPEN, port: request.port, at: Date.now() };
+										const view: PreviewView = { ...PRIVATE, port: request.port, at: Date.now() };
 										preview!.set(view);
 										return view;
 									},
@@ -97,6 +106,20 @@ async function standIn(options: Options, render: () => import("react").ReactNode
 									ports: async () => {
 										calls.push("ports");
 										return options.ports ?? [];
+									},
+									link: async () => {
+										calls.push("link");
+										return `${URL_}/__boxd-pi/open#k${links}`;
+									},
+									newLink: async () => {
+										calls.push("newLink");
+										return `${URL_}/__boxd-pi/open#k${++links}`;
+									},
+									setPublic: async ({ public: open }) => {
+										calls.push(`setPublic ${open}`);
+										const view: PreviewView = { ...preview!.value!, private: !open, askPublic: false };
+										preview!.set(view);
+										return view;
 									},
 								};
 							},
@@ -148,11 +171,14 @@ describe("the Preview panel", () => {
 			],
 		});
 		assert.match((await state("suggest")).textContent!, /Port 5173 is listening/);
-		assert.match((await el("[data-boxd-preview-open-note]")).textContent!, /Anyone with the link can open your app/);
+		assert.match(
+			(await el("[data-boxd-preview-open-note]")).textContent!,
+			/Private: the machine's address opens your app only with its private link/,
+		);
 		none("[data-boxd-preview-port]");
 		await on.user.click(await el("[data-boxd-preview-open]"));
 		await waitFor(() => assert.deepEqual(opened, [{ port: 5173, attached: false, replace: false }]));
-		assert.equal((await el("[data-boxd-preview-frame]")).getAttribute("src"), `${URL_}/`);
+		assert.equal((await el("[data-boxd-preview-frame]")).getAttribute("src"), LINK);
 		assert.equal(calls.filter((c) => c === "ports").length, 1, "the ports are read once");
 	});
 
@@ -282,6 +308,79 @@ describe("the Preview panel", () => {
 		await on.user.click(await el("[data-boxd-preview-close]"));
 		await waitFor(() => assert.ok(calls.includes("close")));
 		assert.match((await el("[data-boxd-preview-closed]")).textContent!, /stays reachable, as the README explains/);
+	});
+
+	it("is private: the lock chip, its menu, and the frame on the private link", async () => {
+		const { on, calls } = await panel({ preview: PRIVATE, check: { ...OK, listening: "loopback" } });
+		const bar = await el("[role=toolbar]");
+		await waitFor(async () =>
+			assert.equal((await el("[data-boxd-preview-frame]")).getAttribute("src"), LINK, "127.0.0.1 is fine"),
+		);
+		const labels = [...bar.querySelectorAll("button, input")].map((b) => b.getAttribute("aria-label"));
+		assert.equal(labels[2], "The machine's address opens your app only with its private link.");
+		assert.match((await el("[data-boxd-preview-private]")).textContent!, /Private/);
+		none("[data-boxd-preview-public]");
+		await on.user.click(await el("[data-boxd-preview-private]"));
+		assert.match(
+			(await el("[data-boxd-preview-copy-private]")).textContent!,
+			/Copy private link.*Anyone with this link can open it until you close the preview/,
+		);
+		await on.user.click(await el("[data-boxd-preview-new-link]"));
+		await waitFor(() => assert.ok(calls.includes("newLink")));
+		await waitFor(async () =>
+			assert.equal((await el("[data-boxd-preview-frame]")).getAttribute("src"), `${URL_}/__boxd-pi/open#k2`),
+		);
+		assert.match((await el("[data-boxd-preview-notice]")).textContent!, /old one no longer opens/);
+		await typeIn(on, "[data-boxd-preview-path]", "/about{Enter}");
+		await waitFor(async () =>
+			assert.equal(
+				(await el("[data-boxd-preview-frame]")).getAttribute("src"),
+				`${URL_}/__boxd-pi/open?to=%2Fabout#k2`,
+			),
+		);
+		assert.equal((await el("[data-boxd-preview-new-tab]")).getAttribute("data-href"), null, "no key in the page");
+	});
+
+	it("asks once before it makes a private preview public", async () => {
+		const { on, calls } = await panel({ preview: PRIVATE });
+		await on.user.click(await el("[data-boxd-preview-private]"));
+		await on.user.click(await el("[data-boxd-preview-make-public]"));
+		assert.match((await state("ask-public")).textContent!, /Make the preview public\?.*Anyone with the address/);
+		assert.ok(!calls.some((c) => c.startsWith("setPublic")), "nothing before the answer");
+		await on.user.click(await el("[data-boxd-preview-confirm-public]"));
+		await waitFor(() => assert.ok(calls.includes("setPublic true")));
+		assert.match((await el("[data-boxd-preview-public]")).textContent!, /Public/);
+		await waitFor(async () => assert.equal((await el("[data-boxd-preview-frame]")).getAttribute("src"), `${URL_}/`));
+		// And back, from the menu.
+		await on.user.click(await el("[data-boxd-preview-more]"));
+		await on.user.click(await el("[data-boxd-preview-make-private]"));
+		await waitFor(() => assert.ok(calls.includes("setPublic false")));
+		await el("[data-boxd-preview-private]");
+	});
+
+	it("shows an agent's ask to make it public, answered by the person", async () => {
+		const { on, calls } = await panel({ preview: { ...PRIVATE, askPublic: true } });
+		assert.match(
+			(await el("[data-boxd-preview-ask-public]")).textContent!,
+			/The agent asks to make this preview public/,
+		);
+		await on.user.click(await el("[data-boxd-preview-keep-private]"));
+		await waitFor(() => assert.ok(calls.includes("setPublic false")));
+		await waitFor(() => none("[data-boxd-preview-ask-public]"));
+	});
+
+	it("offers the new tab when the browser keeps the gate's cookie out of the frame", async () => {
+		await panel({ preview: PRIVATE });
+		await el("[data-boxd-preview-frame]");
+		// From another origin: nothing.
+		window.dispatchEvent(
+			new window.MessageEvent("message", { origin: "https://elsewhere.boxd.sh", data: { boxdPi: "blocked" } }),
+		);
+		await new Promise((r) => setTimeout(r, 30));
+		await el("[data-boxd-preview-frame]");
+		window.dispatchEvent(new window.MessageEvent("message", { origin: URL_, data: { boxdPi: "blocked" } }));
+		assert.match((await state("blocked")).textContent!, /keeps the preview out of the panel.*Open in new tab/);
+		none("[data-boxd-preview-frame]");
 	});
 
 	it("names its tab after the preview, else the app's title, else its port", async () => {

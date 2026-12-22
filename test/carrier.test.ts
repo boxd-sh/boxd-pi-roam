@@ -1,7 +1,8 @@
 // The preview as Pi's port forwards see it: the carrier this plugin gives the boxd machine kind (`ForwardCarriers`),
 // driven as the ports plugin drives it, with Pi's ports plugin loaded beside. It reads a machine's one forward (its main
 // address), follows its changes long after the plugin started (a real run found the follow failing once the plugin's
-// own context had settled), opens only with `public` for an agent, and closes.
+// own context had settled), opens private for an agent (`public: false`, the address alone, no key), asks the person
+// when an agent says `public`, lets a person in Settings make it public or private, and closes.
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
@@ -11,14 +12,20 @@ import type { MachineForwards } from "@earendil-works/pi-roam/v1/ports";
 import { ForwardCarriers } from "@earendil-works/pi-roam/v1/server/ports";
 import { within } from "@earendil-works/pi-roam/v1/testing";
 import { BoxdAccount, type BoxdAccountId, BoxdDraft, BoxdMachine, type BoxdMachineId } from "../contract.ts";
+import { GATE_PORT } from "../gate.ts";
 import { FakeBoxd } from "./fake-boxd.ts";
+import { fakeGates } from "./fake-gate.ts";
 import { type KindWorld, kindWorld } from "./kind-world.ts";
 
 let world: KindWorld;
 let boxd: FakeBoxd;
 beforeEach(async () => {
 	boxd = new FakeBoxd();
-	boxd.onExec = () => ({ exitCode: 0, stdout: "LISTEN 0 511 0.0.0.0:5173 0.0.0.0:*", stderr: "" });
+	boxd.onExec = fakeGates(boxd, () => ({
+		exitCode: 0,
+		stdout: "LISTEN 0 511 0.0.0.0:5173 0.0.0.0:*",
+		stderr: "",
+	})).onExec;
 	world = await kindWorld(boxd, ["ports"]);
 });
 afterEach(() => world.close());
@@ -68,7 +75,7 @@ async function carrier() {
 const AGENT = { kind: "agent", session: "s-1", conversation: "c-1" } as never;
 
 describe("the boxd machine's forward carrier", () => {
-	it("follows a machine's preview after the plugin settled, opens it for an agent only with public, and closes it", async () => {
+	it("follows a machine's preview after the plugin settled, opens it private for an agent, and closes it", async () => {
 		const box = await machine();
 		const forwards = await carrier();
 		// Long after the plugin's start: its own context must still serve a new follow.
@@ -85,10 +92,6 @@ describe("the boxd machine's forward carrier", () => {
 		);
 		assert.deepEqual((attachment.value as MachineForwards).forwards, []);
 		assert.equal((attachment.value as MachineForwards).status.kind, "ready");
-		await assert.rejects(
-			forwards.open(box as string as MachineId, { port: 5173, opened: AGENT }, context),
-			/open link.*public: true/,
-		);
 		const opened = await forwards.open(
 			box as string as MachineId,
 			{ port: 5173, name: "Shop", public: true, opened: AGENT },
@@ -96,8 +99,11 @@ describe("the boxd machine's forward carrier", () => {
 		);
 		assert.equal(opened.forward, "main");
 		assert.equal(opened.name, "Shop");
-		assert.equal(opened.public, true);
-		assert.equal(opened.publicUrl, opened.url);
+		assert.equal(opened.public, false, "an agent's public only asks the person");
+		assert.equal(opened.publicUrl, null);
+		assert.match(opened.url ?? "", /^https:\/\/[^/#]+$/, "the address alone, never the key");
+		const id = [...boxd.machines.keys()].at(-1)!;
+		assert.equal(boxd.routes.get(id)?.port, GATE_PORT);
 		const read = await forwards.read(box as string as MachineId, context);
 		assert.deepEqual(
 			read.forwards.map((one) => one.port),
@@ -109,10 +115,21 @@ describe("the boxd machine's forward carrier", () => {
 			seen.some((now) => now.forwards.length === 1),
 			"the follow told the open",
 		);
-		await assert.rejects(
-			forwards.setPublic(box as string as MachineId, { forward: "main" as never, public: false }, context),
-			/sign-in/,
+		// Pi's Settings, a person's choice.
+		const made = await forwards.setPublic(
+			box as string as MachineId,
+			{ forward: "main" as never, public: true },
+			context,
 		);
+		assert.deepEqual([made.public, made.publicUrl], [true, made.url]);
+		assert.equal(boxd.routes.get(id)?.port, 5173);
+		const back = await forwards.setPublic(
+			box as string as MachineId,
+			{ forward: "main" as never, public: false },
+			context,
+		);
+		assert.deepEqual([back.public, back.publicUrl], [false, null]);
+		assert.equal(boxd.routes.get(id)?.port, GATE_PORT);
 		await forwards.close(box as string as MachineId, "main" as never, context);
 		assert.deepEqual((await forwards.read(box as string as MachineId, context)).forwards, []);
 		attachment.detach();

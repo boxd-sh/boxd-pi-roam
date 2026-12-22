@@ -12,6 +12,7 @@ import {
 	useWatch,
 } from "@earendil-works/pi-roam/v1/web";
 import { useState } from "react";
+import { AgentsSection, SnapshotsSection } from "./account-copies.tsx";
 import { PlaceFields } from "./account-make.tsx";
 import { type BoxdAccount, BoxdDraft, type TestResult } from "./contract.ts";
 import { messages } from "./messages.ts";
@@ -114,6 +115,8 @@ export function AccountSettings({ workspace, thing, readOnly, held }: ThingSetti
 			)}
 			{result === undefined ? null : <TestSteps result={result} />}
 			<ProblemLine problem={problem ?? null} />
+			<AgentsSection edit={edit} readOnly={readOnly} />
+			{readOnly ? null : <SnapshotsSection edit={edit} remove={held.can.removeSnapshot} />}
 			<Text color="secondary" data-boxd-remove-account>
 				{t("removeAccountKeeps")}
 			</Text>

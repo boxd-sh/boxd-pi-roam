@@ -17,6 +17,7 @@ import { type AccountInput, BoxdDraft, BoxdMachine, type TestResult } from "../c
 import { MachineSettings } from "../machine-settings.tsx";
 import { messages } from "../messages.ts";
 import machinesWeb from "../web.tsx";
+import { COPIES_NONE } from "./copies-stand-in.ts";
 
 const pi = ids.workspace("pi");
 const box = ids.thing("b1", BoxdMachine);
@@ -80,6 +81,7 @@ describe("the connection's make form", () => {
 									},
 									test: async () => result,
 									machines: async () => [],
+									snapshots: async () => [],
 								}),
 								{ admit: () => constant(allow({})) },
 							),
@@ -166,6 +168,7 @@ describe("a machine's Settings", () => {
 							deletes.push(name);
 							return null;
 						},
+						...COPIES_NONE,
 					})),
 				],
 			},

@@ -12,7 +12,8 @@ and the Files view all run there.
 - **Ready in about a second.** Create a machine from Pi's Settings, or use one you already have.
 - **Sleeps when nobody uses it.** The machine hibernates with its programs in memory. The next command wakes it in about
   0.3 seconds.
-- **Live preview.** Ask the agent to show you the app. It opens in a panel beside the chat, and hot reload works.
+- **Live preview.** Ask the agent to show you the app. It opens in a panel beside the chat, private to you, and hot
+  reload works.
 - **No SSH.** You need one boxd API key. It stays on Pi's server, and agents never get it.
 
 ## Install
@@ -68,20 +69,38 @@ Now ask for something you can look at:
 The agent starts the app on the machine and opens it beside the chat. You can open one yourself too: press **+** beside
 the session's tabs, choose **Preview**, and pick the port.
 
-> [!IMPORTANT]
-> Anyone with the link can open your app. Every boxd machine has a public address, also without a preview: a server
-> on `0.0.0.0` on a common web port, such as 3000, can be reached there. A server on `127.0.0.1` can't. To
-> let only people with access to the machine in,
-> [require a boxd sign-in](https://docs.boxd.sh/guides/proxy-sign-in). The app then opens in its own tab, not in the panel.
+A preview is private: the machine's address opens the app only with its private link. Keep the app on `127.0.0.1`, and
+no other address reaches it; a Vite dev server needs no settings. The lock **Private** in the bar has **Copy private link** (anyone with it can open the app
+until you close the preview) and **New link** (the old link stops working).
 
-The app has to listen on `0.0.0.0`. For a Vite dev server:
+To let anyone with the address in, choose **Make public** there. An agent can only ask for it; you confirm in the panel.
+A public app must listen on `0.0.0.0`. For a Vite dev server:
 
 ```js
 // vite.config.js
 export default { server: { host: "0.0.0.0", allowedHosts: [".boxd.sh"] } };
 ```
 
+> [!IMPORTANT]
+> Every boxd machine has a public address. Without a preview, a server on `0.0.0.0` on a common web port, such as 3000,
+> can be reached there. While a private preview is open, the address reaches only the preview. Named addresses you made
+> at boxd are not behind it. To let only people with access to the machine in,
+> [require a boxd sign-in](https://docs.boxd.sh/guides/proxy-sign-in). The app then opens in its own tab.
+
+Safari and other WebKit browsers keep the preview's cookie out of the panel: the panel offers **Open in new tab**.
+
 A machine previews one port at a time. A preview of an app with hot reload keeps the machine awake while it is open.
+
+## Forks, snapshots and agents
+
+- **Fork this machine**, in a machine's Settings, makes a copy: memory, files and running programs.
+  The fork has its own public address, pointed back at the port boxd finds. Its Settings say what still listens.
+- **Save a snapshot** there too. **Create from a snapshot** is the third choice when you add a machine.
+  A snapshot holds the machine's memory and files, secrets included.
+- **Agents can create machines** is a switch on the boxd connection, off by default. Agents then create, fork and
+  snapshot machines, up to a maximum (3 machines, 3 snapshots by default), isolated, hibernating, deleted after
+  24 hours by default.
+  They can't delete any. Each shows "Made by an agent" with its session.
 
 ## Good to know
 

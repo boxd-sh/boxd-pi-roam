@@ -1,7 +1,17 @@
 // A fake boxd for unit tests: machines in memory, commands answered by a handler, and streams whose stdout the test
 // feeds and whose stdin it reads. Counts every call, so a test can pin "created once".
 
-import type { BoxdApi, BoxdCreate, BoxdExecResult, BoxdMachineInfo, BoxdRoute, BoxdStream } from "../boxd-api.ts";
+import type {
+	BoxdApi,
+	BoxdCreate,
+	BoxdExecResult,
+	BoxdFork,
+	BoxdMachineInfo,
+	BoxdRestore,
+	BoxdRoute,
+	BoxdSnapshot,
+	BoxdStream,
+} from "../boxd-api.ts";
 import { BoxdProblem } from "../boxd-api.ts";
 
 /** A byte queue read as an async iterable, as the SDK's stdout is. */
@@ -111,6 +121,7 @@ export class FakeBoxd implements BoxdApi {
 			isolated: true,
 			labels: {},
 			hibernateAfter: 600,
+			vcpu: 2,
 			...machine,
 		};
 		this.machines.set(full.id, full);
@@ -139,6 +150,78 @@ export class FakeBoxd implements BoxdApi {
 			labels: { ...params.labels },
 			hibernateAfter: 14_400,
 		});
+	}
+	/** The forks made, with what they were made with. */
+	readonly forks: { readonly source: string; readonly params: BoxdFork }[] = [];
+	async fork(id: string, params: BoxdFork): Promise<BoxdMachineInfo> {
+		this.#call("fork");
+		const source = this.machines.get(id);
+		if (source === undefined) throw new BoxdProblem("notFound", `no machine ${id}`);
+		if ([...this.machines.values()].some((m) => m.name === params.name))
+			throw new BoxdProblem("conflict", `name ${params.name} taken`);
+		this.forks.push({ source: id, params });
+		// As boxd does: the source's labels with the given ones merged over them; the source's status is untouched.
+		return this.add({
+			id: `id-${this.#next++}`,
+			name: params.name,
+			labels: { ...source.labels, ...params.labels },
+			hibernateAfter: source.hibernateAfter,
+			isolated: true,
+			vcpu: source.vcpu,
+		});
+	}
+	/** The org's snapshots, by name. */
+	readonly snapshotsByName = new Map<string, BoxdSnapshot & { readonly labels: Readonly<Record<string, string>> }>();
+	readonly restores: BoxdRestore[] = [];
+	async restore(params: BoxdRestore): Promise<BoxdMachineInfo> {
+		this.#call("restore");
+		const snapshot = this.snapshotsByName.get(params.snapshot);
+		if (snapshot === undefined) throw new BoxdProblem("notFound", `no snapshot ${params.snapshot}`);
+		if ([...this.machines.values()].some((m) => m.name === params.name))
+			throw new BoxdProblem("conflict", `name ${params.name} taken`);
+		this.restores.push(params);
+		return this.add({
+			id: `id-${this.#next++}`,
+			name: params.name,
+			labels: { ...snapshot.labels, ...params.labels },
+			hibernateAfter: 14_400,
+		});
+	}
+	async snapshots(): Promise<BoxdSnapshot[]> {
+		this.#call("snapshots");
+		return [...this.snapshotsByName.values()];
+	}
+	async snapshot(name: string): Promise<BoxdSnapshot> {
+		this.#call("snapshot");
+		const found = this.snapshotsByName.get(name);
+		if (found === undefined) throw new BoxdProblem("notFound", `no snapshot ${name}`);
+		return found;
+	}
+	/** How many reads a new snapshot stays `pending` for (then `ready`). */
+	snapshotReadsPending = 1;
+	async saveSnapshot(id: string, name: string): Promise<BoxdSnapshot> {
+		this.#call("saveSnapshot");
+		const source = this.machines.get(id);
+		if (source === undefined) throw new BoxdProblem("notFound", `no machine ${id}`);
+		if (source.status !== "running") throw new BoxdProblem("conflict", "the machine is not running");
+		let reads = this.snapshotReadsPending;
+		const saved = {
+			id: `snap-${this.#next++}`,
+			name,
+			sizeBytes: 1_000_000,
+			createdAt: Date.now(),
+			storage: "local",
+			labels: { ...source.labels },
+			get status() {
+				return reads-- > 0 ? "pending" : "ready";
+			},
+		};
+		this.snapshotsByName.set(name, saved);
+		return { ...saved, status: "pending" };
+	}
+	async deleteSnapshot(name: string): Promise<void> {
+		this.#call("deleteSnapshot");
+		this.snapshotsByName.delete(name);
 	}
 	async wake(id: string): Promise<void> {
 		this.#call("wake");

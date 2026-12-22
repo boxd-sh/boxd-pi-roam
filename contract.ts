@@ -39,6 +39,15 @@ export { messages } from "./messages.ts";
 /** A key staged in the person's draft: a one-time handle, never the key. */
 export const KeyHandle = str({ min: 1, max: 100 });
 
+/** A snapshot's name at boxd. */
+export const SnapshotName = str({ min: 1, max: 63, pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$" });
+
+/** A machine size, as boxd sells them: vCPUs and memory. */
+export const MachineSize = oneOf("1x4", "2x8", "4x16", "8x32");
+
+/** A machine size (see `MachineSize`). */
+export type MachineSize = Static<typeof MachineSize>;
+
 /** A boxd org's name (`""`: the key's own machines). */
 export const OrgName = str({ max: 100, pattern: "^[A-Za-z0-9._-]*$" });
 
@@ -67,6 +76,51 @@ export const TestResult = obj({ ok: bool(), steps: arr(TestStep) });
 export type TestResult = Static<typeof TestResult>;
 
 /**
+ * Whether a session's agents may create machines with a connection, and within what: at most `max` machines agents
+ * made that still exist, of at most `size`, deleted after `deleteAfterHours` (none: never). They are always isolated
+ * and always hibernate when idle.
+ */
+export const AgentLimits = obj({
+	on: bool(),
+	max: int({ min: 1, max: 50 }),
+	size: MachineSize,
+	deleteAfterHours: union([int({ min: 1, max: 8_760 }), nul()]),
+	/** The most snapshots agents saved with it that exist at once. */
+	maxSnapshots: int({ min: 0, max: 50 }),
+});
+
+/** What agents may create (see `AgentLimits`). */
+export type AgentLimits = Static<typeof AgentLimits>;
+
+/**
+ * Agents may create nothing until a person switches it on; then 3 machines of 2 vCPU / 8 GB, each for 24 hours, and 3
+ * snapshots.
+ */
+export const AGENT_LIMITS_DEFAULT: AgentLimits = {
+	on: false,
+	max: 3,
+	size: "2x8",
+	deleteAfterHours: 24,
+	maxSnapshots: 3,
+};
+
+/** A snapshot of the connection's org, as Settings and the make list it: `mine` when this Pi saved it. */
+export const ListedSnapshot = obj({
+	name: str(),
+	status: str(),
+	sizeBytes: int(),
+	createdAt: int(),
+	storage: str(),
+	mine: bool(),
+});
+
+/** A listed snapshot (see `ListedSnapshot`). */
+export type ListedSnapshot = Static<typeof ListedSnapshot>;
+
+/** A machine agents made with a connection, as Settings lists it. */
+export const AgentMachine = obj({ thing: str(), name: str(), session: str(), at: int() });
+
+/**
  * A boxd connection: an API key kept in Pi's vault, the org whose machines it reaches and the region they are in.
  * Read (people, Viewer) sees its org and region; Edit (people, Editor) sees when the key was saved and the last
  * problem, runs Test connection and changes the key, org or region.
@@ -80,8 +134,18 @@ export const BoxdAccount = machinesPlugin.thing("account", {
 		/** When the key in the vault was saved (ms since the epoch). The key itself is never shown. */
 		keySavedAt: int(),
 		problem: union([Problem, nul()]),
+		/** What agents may create with it. */
+		agents: AgentLimits,
 	},
 	methods: {
+		/** Sets what agents may create with it. */
+		setAgents: method(AgentLimits, nul()),
+		/** The machines agents made with it that still exist at boxd (they count against `agents.max`). */
+		agentMachines: method(undefined, arr(AgentMachine)),
+		/** The org's snapshots in the region, newest first. */
+		snapshots: method(undefined, arr(ListedSnapshot)),
+		/** Deletes a snapshot this Pi saved, at boxd; `name` is typed by the person. Others are refused. */
+		deleteSnapshot: method(obj({ name: SnapshotName }), nul()),
 		/** Replaces the key with a staged one. Machines reconnect with it. */
 		setKey: method(obj({ key: KeyHandle }), nul()),
 		/** Changes the org and region. Machines reconnect. */
@@ -94,8 +158,25 @@ export const BoxdAccount = machinesPlugin.thing("account", {
 		edit: {
 			label: messages.message("tickEdit"),
 			for: "people",
-			gives: ["read", "keySavedAt", "problem", "setKey", "setPlace", "test"],
+			gives: [
+				"read",
+				"keySavedAt",
+				"problem",
+				"setKey",
+				"setPlace",
+				"test",
+				"agents",
+				"setAgents",
+				"agentMachines",
+				"snapshots",
+			],
 			atLeast: editor,
+		},
+		removeSnapshot: {
+			label: messages.message("tickRemoveSnapshot"),
+			for: "people",
+			gives: ["edit", "deleteSnapshot"],
+			atLeast: admin,
 		},
 	},
 	input: AccountInput,
@@ -106,12 +187,6 @@ export type BoxdAccountId = IdOf<typeof BoxdAccount>;
 
 /** A boxd connection's id as a schema. */
 export const BoxdAccountId = str<BoxdAccountId>({ min: 1, max: 200 });
-
-/** A machine size, as boxd sells them: vCPUs and memory. */
-export const MachineSize = oneOf("1x4", "2x8", "4x16", "8x32");
-
-/** A machine size (see `MachineSize`). */
-export type MachineSize = Static<typeof MachineSize>;
 
 /**
  * What a machine the plugin creates is made with: its size, the minutes it may be idle before boxd hibernates it
@@ -129,10 +204,32 @@ export type CreateSettings = Static<typeof CreateSettings>;
 /** A boxd machine's id. */
 export const BoxdId = str({ min: 1, max: 100, pattern: "^[A-Za-z0-9-]+$" });
 
-/** What a machine's make hands over: the connection, and the machine to attach by its boxd id or the settings of one to create. */
+/** A machine thing's id, for a fork's source (`BoxdMachineId` comes later in this file). */
+const SourceId = str({ min: 1, max: 200 });
+
+/**
+ * What a machine's make hands over: the connection, and the machine to attach by its boxd id, the settings of one to
+ * create, the machine thing to fork (its connection's; the fork gets the source's hibernate time, and is deleted after
+ * `deleteAfterHours`, none: never), or the snapshot to make one from.
+ */
 export const MachineInput = union([
 	obj({ kind: lit("attach"), account: BoxdAccountId, machine: BoxdId }),
 	obj({ kind: lit("create"), account: BoxdAccountId, settings: CreateSettings }),
+	obj({
+		kind: lit("fork"),
+		account: BoxdAccountId,
+		source: SourceId,
+		deleteAfterHours: opt(int({ min: 1, max: 8_760 })),
+		/** The person was asked and said yes: needed for a machine Pi didn't create. */
+		attached: opt(bool()),
+	}),
+	obj({
+		kind: lit("snapshot"),
+		account: BoxdAccountId,
+		snapshot: SnapshotName,
+		hibernateAfterMinutes: int({ min: 0, max: 10_080 }),
+		deleteAfterHours: opt(int({ min: 1, max: 8_760 })),
+	}),
 ]);
 
 /** What a machine's make hands over (see `MachineInput`). */
@@ -143,6 +240,61 @@ export const BoxdFacts = obj({ id: str(), name: str(), region: str(), status: st
 
 /** The boxd machine behind a machine thing (see `BoxdFacts`). */
 export type BoxdFacts = Static<typeof BoxdFacts>;
+
+/** A request's id: the same id again answers the first request's result. */
+export const RequestId = str({ min: 8, max: 200 });
+
+/** A machine thing made by a fork or a create: its id, the boxd name planned, where it is and its last problem. */
+export const MadeMachine = obj({ machine: str(), name: str(), phase: str(), problem: str() });
+
+/** A made machine (see `MadeMachine`). */
+export type MadeMachine = Static<typeof MadeMachine>;
+
+/** What agents may make with a connection, and what they made with it that still exists. */
+export const AgentView = obj({
+	on: bool(),
+	max: int(),
+	maxSnapshots: int(),
+	size: str(),
+	deleteAfterHours: union([int(), nul()]),
+	made: arr(obj({ machine: str(), name: str(), session: str() })),
+	snapshots: arr(obj({ name: str(), status: str(), createdAt: int() })),
+});
+
+/** Who made a machine thing: a person, or a session's agents (with their tool). */
+export const MadeBy = union([obj({ kind: lit("person") }), obj({ kind: lit("agent"), session: str() })]);
+
+/** Who made a machine thing (see `MadeBy`). */
+export type MadeBy = Static<typeof MadeBy>;
+
+/**
+ * What a machine came from when it is a copy: a fork of machine `name`, or a machine made from snapshot `name`. Its
+ * programs came along: `listening` are the ports something listened on in it right after (`null`: not read).
+ */
+export const CopiedFrom = obj({
+	kind: oneOf("fork", "snapshot"),
+	name: str(),
+	listening: union([arr(obj({ port: int({ min: 1, max: 65535 }), loopback: bool() })), nul()]),
+	/** Its idle minutes before boxd hibernates it (0: never), and the hours after which boxd deletes it (`null`: never). */
+	hibernateAfterMinutes: int(),
+	deleteAfterHours: union([int(), nul()]),
+	/** Its address answers nothing: its source had a private preview, and an app here listens where boxd would find it. */
+	closed: bool(),
+});
+
+/** What a machine came from (see `CopiedFrom`). */
+export type CopiedFrom = Static<typeof CopiedFrom>;
+
+/** A snapshot being saved from a machine, or the last one: its name, where it is, when it started, its problem. */
+export const SnapshotSave = obj({
+	name: str(),
+	status: oneOf("saving", "ready", "failed"),
+	at: int(),
+	problem: union([Problem, nul()]),
+});
+
+/** A snapshot being saved (see `SnapshotSave`). */
+export type SnapshotSave = Static<typeof SnapshotSave>;
 
 /**
  * Where a machine thing is: `creating` (the plugin is creating it at boxd), `ready`, `failed` (the create failed:
@@ -166,8 +318,44 @@ export const BoxdMachine = machinesPlugin.thing("machine", {
 		settings: union([CreateSettings, nul()]),
 		phase: MachinePhase,
 		problem: union([Problem, nul()]),
+		/** Who made it (`null`: attached, or made before this was kept). */
+		madeBy: union([MadeBy, nul()]),
+		/** What it is a copy of (`null`: none). */
+		copiedFrom: union([CopiedFrom, nul()]),
+		/** The snapshot being saved from it, or the last one (`null`: none). */
+		snapshot: union([SnapshotSave, nul()]),
 	},
 	methods: {
+		/**
+		 * Saves a snapshot of the machine at boxd under `name`, waking it first; `snapshot` follows it until it is
+		 * ready. A snapshot holds the machine's memory and files, secrets included.
+		 */
+		saveSnapshot: method(obj({ name: SnapshotName }), nul()),
+		/**
+		 * Forks the machine at boxd into a new machine thing at its place, made by this person: its memory, disk and
+		 * running programs come along; it is isolated, gets the machine's hibernate time and is deleted after
+		 * `deleteAfterHours` (none: never). A machine Pi didn't create needs `attached` (the person was asked). The same
+		 * `request` again answers the first one's machine.
+		 */
+		fork: method(
+			obj({ request: RequestId, deleteAfterHours: opt(int({ min: 1, max: 8_760 })), attached: bool() }),
+			MadeMachine,
+		),
+		/** Agents: a fork of this machine, within the connection's limits for agents. */
+		agentFork: method(obj({ request: RequestId }), MadeMachine),
+		/** Agents: a new machine with this machine's connection, within its limits for agents. */
+		agentCreate: method(
+			obj({
+				request: RequestId,
+				size: opt(MachineSize),
+				hibernateAfterMinutes: opt(int({ min: 1, max: 10_080 })),
+			}),
+			MadeMachine,
+		),
+		/** Agents: saves a snapshot of this machine and waits until it is ready. */
+		agentSnapshot: method(obj({ name: SnapshotName }), obj({ name: str(), status: str() })),
+		/** Agents: what they may make with this machine's connection, and what they made that still exists. */
+		agentList: method(undefined, AgentView),
 		/** Reads the machine's facts from boxd now. */
 		refresh: method(undefined, nul()),
 		/** Hibernates the machine at boxd now (its connection closes; the next use wakes it). */
@@ -181,7 +369,22 @@ export const BoxdMachine = machinesPlugin.thing("machine", {
 		edit: {
 			label: messages.message("tickEdit"),
 			for: "people",
-			gives: ["account", "origin", "boxd", "settings", "phase", "problem", "refresh", "hibernate", "retryCreate"],
+			gives: [
+				"account",
+				"origin",
+				"boxd",
+				"settings",
+				"phase",
+				"problem",
+				"madeBy",
+				"copiedFrom",
+				"snapshot",
+				"saveSnapshot",
+				"fork",
+				"refresh",
+				"hibernate",
+				"retryCreate",
+			],
 			atLeast: editor,
 		},
 		remove: {
@@ -189,6 +392,12 @@ export const BoxdMachine = machinesPlugin.thing("machine", {
 			for: "people",
 			gives: ["edit", "deleteOnBoxd"],
 			atLeast: admin,
+		},
+		agents: {
+			label: messages.message("tickAgents"),
+			for: "agents",
+			gives: ["agentFork", "agentCreate", "agentSnapshot", "agentList"],
+			atLeast: viewer,
 		},
 	},
 	input: MachineInput,
@@ -230,6 +439,8 @@ export const BoxdDraft = machinesPlugin.remote("draft", {
 		test: method(obj({ key: opt(KeyHandle), org: OrgName, region: RegionName }), TestResult),
 		/** The connection's machines at boxd, for attaching one (refused for a make's draft). */
 		machines: method(undefined, arr(ListedMachine)),
+		/** The org's snapshots, to make a machine from one (refused for a make's draft). */
+		snapshots: method(undefined, arr(ListedSnapshot)),
 	},
 });
 
@@ -259,12 +470,16 @@ export type PreviewBy = Static<typeof PreviewBy>;
 
 /**
  * A machine's preview as pages see it: the port its main address reaches, the address (`https://<domain>`), whether
- * boxd asks visitors to sign in (else anyone with the link opens it), who opened it.
+ * boxd asks visitors to sign in, whether it is private (behind the preview's gate: only its private link opens it;
+ * else, without a sign-in, anyone with the address opens it), who opened it.
  */
 export const PreviewView = obj({
 	port: int({ min: 1, max: 65535 }),
 	url: str(),
 	signIn: bool(),
+	private: bool(),
+	/** The session's agents asked to make it public: the panel asks the person. */
+	askPublic: bool(),
 	opened: PreviewBy,
 	/** The name the opener gave (`""`: none): the panel's tab shows it, else the app's title, else the port. */
 	name: str(),
@@ -305,7 +520,8 @@ export type PreviewCheck = Static<typeof PreviewCheck>;
  * held, from boxd's API, which wakes nothing; `null` until the first read), so the page shows its own Wake instead of boxd's browser check.
  */
 export const BoxdPreviews = machinesPlugin.remote("preview", {
-	version: 1,
+	// 2: private previews.
+	version: 2,
 	params: { workspace: WorkspaceId, machine: BoxdMachineId },
 	hostAddress: () => Server(),
 	admission: obj({}),
@@ -317,5 +533,11 @@ export const BoxdPreviews = machinesPlugin.remote("preview", {
 		wake: method(undefined, nul()),
 		/** The ports something listens on now, read once (well-known system ports left out). */
 		ports: method(undefined, arr(ListeningPort)),
+		/** A private preview's link (its key after `#`), for this page only: never in a transcript or a tool's answer. */
+		link: method(undefined, str()),
+		/** Replaces the private preview's key: the old link and every page opened with it stop working. Answers the new link. */
+		newLink: method(undefined, str()),
+		/** Makes the preview public (an open link) or private (a new key); also answers an agent's ask. */
+		setPublic: method(obj({ public: bool() }), PreviewView),
 	},
 });

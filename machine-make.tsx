@@ -15,7 +15,15 @@ import {
 	useThings,
 } from "@earendil-works/pi-roam/v1/web";
 import { useMemo, useState } from "react";
-import { BoxdAccount, type BoxdAccountId, BoxdDraft, type MachineInput, type MachineSize } from "./contract.ts";
+import { snapshotLine } from "./account-copies.tsx";
+import {
+	BoxdAccount,
+	type BoxdAccountId,
+	BoxdDraft,
+	type ListedSnapshot,
+	type MachineInput,
+	type MachineSize,
+} from "./contract.ts";
 import { messages } from "./messages.ts";
 
 const NOTHING = [] as const;
@@ -29,7 +37,9 @@ export function MachineMake({ workspace, onState, blocked }: MakeProps<MachineIn
 	const rows = useMemo(() => (accounts.kind === "ready" ? [...accounts.rows].sort(compareNames) : []), [accounts]);
 	const [chosen, setChosen] = useState<BoxdAccountId | undefined>();
 	const account = chosen ?? (rows.length === 1 ? (rows[0]!.thing as BoxdAccountId) : undefined);
-	const [mode, setMode] = useState<"attach" | "create">("create");
+	const [mode, setMode] = useState<"attach" | "create" | "snapshot">("create");
+	const [snapshots, setSnapshots] = useState<readonly ListedSnapshot[] | undefined>();
+	const [snapshot, setSnapshot] = useState<string | undefined>();
 	const [size, setSize] = useState<MachineSize>("2x8");
 	const [hibernate, setHibernate] = useState("30");
 	const [deleteAfter, setDeleteAfter] = useState("");
@@ -44,6 +54,16 @@ export function MachineMake({ workspace, onState, blocked }: MakeProps<MachineIn
 		if (account === undefined) return undefined;
 		if (mode === "attach") return picked === undefined ? undefined : { kind: "attach", account, machine: picked.id };
 		if (hibernateMinutes === null || deleteHours === null) return undefined;
+		if (mode === "snapshot")
+			return snapshot === undefined
+				? undefined
+				: {
+						kind: "snapshot",
+						account,
+						snapshot,
+						hibernateAfterMinutes: hibernateMinutes,
+						...(deleteHours === undefined ? {} : { deleteAfterHours: deleteHours }),
+					};
 		return {
 			kind: "create",
 			account,
@@ -53,15 +73,24 @@ export function MachineMake({ workspace, onState, blocked }: MakeProps<MachineIn
 				...(deleteHours === undefined ? {} : { deleteAfterHours: deleteHours }),
 			},
 		};
-	}, [account, mode, picked, size, hibernateMinutes, deleteHours]);
+	}, [account, mode, picked, snapshot, size, hibernateMinutes, deleteHours]);
 	const name = mode === "attach" ? (picked?.name ?? "") : t("machine");
 	useMakeState(onState, (): MakeState<MachineInput> => {
 		if (accounts.kind === "loading") return { kind: "waiting", name };
 		if (rows.length === 0) return { kind: "missing", line: t("noConnections"), name };
 		if (input === undefined)
-			return { kind: "missing", line: account === undefined ? t("chooseConnection") : t("pickMachine"), name };
+			return {
+				kind: "missing",
+				line:
+					account === undefined
+						? t("chooseConnection")
+						: mode === "snapshot"
+							? t("pickSnapshot")
+							: t("pickMachine"),
+				name,
+			};
 		return { kind: "ready", input, name };
-	}, [accounts.kind, rows.length, input, account, t, name]);
+	}, [accounts.kind, rows.length, input, account, t, name, mode]);
 	return (
 		<Stack data-boxd-machine-make gap="medium">
 			{rows.length === 0 ? (
@@ -75,6 +104,8 @@ export function MachineMake({ workspace, onState, blocked }: MakeProps<MachineIn
 						setChosen(next as BoxdAccountId);
 						setPicked(undefined);
 						setListed(undefined);
+						setSnapshot(undefined);
+						setSnapshots(undefined);
 					}}
 					value={account ?? ""}
 				>
@@ -99,12 +130,14 @@ export function MachineMake({ workspace, onState, blocked }: MakeProps<MachineIn
 				aria-label={t("attachOrCreate")}
 				data-boxd-mode
 				disabled={blocked}
-				onValueChange={(next: string) => setMode(next === "attach" ? "attach" : "create")}
+				onValueChange={(next: string) =>
+					setMode(next === "attach" ? "attach" : next === "snapshot" ? "snapshot" : "create")
+				}
 				value={mode}
 			>
 				<Text>{t("attachOrCreate")}</Text>
 				<Stack gap="xxSmall">
-					{(["create", "attach"] as const).map((one) => (
+					{(["create", "attach", "snapshot"] as const).map((one) => (
 						<SelectionControlAndLabel
 							control={
 								<Radio.Root data-boxd-mode-option={one} value={one}>
@@ -113,12 +146,79 @@ export function MachineMake({ workspace, onState, blocked }: MakeProps<MachineIn
 							}
 							key={one}
 						>
-							{t(one)}
+							{one === "snapshot" ? t("fromSnapshot") : t(one)}
 						</SelectionControlAndLabel>
 					))}
 				</Stack>
 			</Radio.Group>
-			{mode === "create" ? (
+			{mode === "snapshot" ? (
+				<Stack data-boxd-from-snapshot gap="small">
+					<Stack direction="row">
+						<Button
+							data-boxd-load-snapshots
+							disabled={blocked || draft === undefined || loading.pending}
+							hierarchy="secondary"
+							onClick={() =>
+								loading.run(async (ctx) => setSnapshots(draft ? await draft.plain.snapshots(ctx) : []))
+							}
+						>
+							{t("loadSnapshots")}
+						</Button>
+					</Stack>
+					<ErrorLine text={loading.error} />
+					{snapshots === undefined ? null : snapshots.length === 0 ? (
+						<Text>{t("noSnapshots")}</Text>
+					) : (
+						<Radio.Group
+							aria-label={t("pickSnapshot")}
+							data-boxd-snapshots-pick
+							disabled={blocked}
+							onValueChange={(next: string) => setSnapshot(next)}
+							value={snapshot ?? ""}
+						>
+							<Stack gap="xxSmall">
+								{snapshots.map((one) => (
+									<SelectionControlAndLabel
+										control={
+											<Radio.Root data-boxd-pick-snapshot={one.name} value={one.name}>
+												<Radio.Indicator />
+											</Radio.Root>
+										}
+										key={one.name}
+									>
+										{one.name} · {snapshotLine(one, t)}
+										{one.storage === "local" ? "" : ` · ${t("snapshotArchived")}`}
+									</SelectionControlAndLabel>
+								))}
+							</Stack>
+						</Radio.Group>
+					)}
+					<Field.Root invalid={hibernateMinutes === null}>
+						<Field.Label>{t("hibernateAfter")}</Field.Label>
+						<Input
+							data-boxd-hibernate
+							disabled={blocked}
+							inputMode="numeric"
+							onValueChange={(next: string) => setHibernate(next)}
+							value={hibernate}
+						/>
+						<Field.Description>{t("hibernateAfterHint")}</Field.Description>
+					</Field.Root>
+					<Field.Root invalid={deleteHours === null}>
+						<Field.Label>{t("deleteAfter")}</Field.Label>
+						<Input
+							data-boxd-delete-after
+							disabled={blocked}
+							inputMode="numeric"
+							onValueChange={(next: string) => setDeleteAfter(next)}
+							value={deleteAfter}
+						/>
+						<Field.Description>{t("deleteAfterHint")}</Field.Description>
+					</Field.Root>
+					<Text color="secondary">{t("snapshotHolds")}</Text>
+					<Text color="secondary">{t("snapshotSlow")}</Text>
+				</Stack>
+			) : mode === "create" ? (
 				<Stack gap="small">
 					<Radio.Group
 						aria-label={t("size")}

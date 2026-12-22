@@ -1,5 +1,5 @@
 // The agents' how-to for previews on boxd machines: one constant text that sends them to the preview (not an HTML
-// widget), binds the app where the address reaches it, and opens it with `public: true` the first time.
+// widget), opens it private, and passes `public: true` only when the person asked for a public link.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -12,11 +12,13 @@ describe("the preview section", () => {
 		assert.equal(once, PREVIEW_TEXT);
 		assert.equal(await PREVIEW_SECTION.render({} as never, context), once, "the same text every request");
 		assert.match(PREVIEW_TEXT, /not an HTML\s+widget/);
-		assert.match(PREVIEW_TEXT, /0\.0\.0\.0/);
-		assert.match(PREVIEW_TEXT, /allowedHosts: \[".boxd.sh"\]/);
-		assert.match(PREVIEW_TEXT, /await tools\.pi__ports__forwards__open\(\{ port, name, public: true \}\)/);
+		assert.match(PREVIEW_TEXT, /Start the app on 127\.0\.0\.1/);
+		assert.match(PREVIEW_TEXT, /await tools\.pi__ports__forwards__open\(\{ port, name \}\)/);
 		assert.match(PREVIEW_TEXT, /codemode script/);
-		assert.match(PREVIEW_TEXT, /anyone with the link can open the app/);
+		assert.match(PREVIEW_TEXT, /private to the person/);
+		assert.match(PREVIEW_TEXT, /public: true only when the person asked/);
+		assert.match(PREVIEW_TEXT, /public link reaches the app on 0\.0\.0\.0 only/);
+		assert.match(PREVIEW_TEXT, /allowedHosts: \[".boxd.sh"\]/);
 		assert.match(PREVIEW_TEXT, /plain short sentence/);
 	});
 });

@@ -1,7 +1,9 @@
 // The Preview panel, a view of a session beside the chat: the app on the boxd machine the conversation works on, at the
 // machine's main address, as a small browser. Open: one 40 px bar (boxd's mark, the port as a chip that switches port,
-// the path, the link's chip that copies it, reload, a new tab, and a menu with Copy link, Change port and Close
-// preview), then the app edge to edge, with a 2 px line under the bar while it loads. Every other state is one centred
+// the path, the link's chip, reload, a new tab, and a menu with Copy link, Change port and Close preview), then the app
+// edge to edge, with a 2 px line under the bar while it loads. A private preview's chip is a lock, "Private", with a
+// menu: Copy private link, New link, Make public (asked once). The frame opens it with its private link, which only
+// this page gets; a browser that keeps the gate's cookie out of a frame (WebKit) gets a new tab instead. Every other state is one centred
 // column: nothing open (the ports something listens on now, a port, Open preview), the machine asleep (Wake, through
 // boxd's API: boxd's own browser check never shows here), an address behind boxd's sign-in, an app on 127.0.0.1 only,
 // nothing answering, an app that refuses frames, a question before changing a machine Pi didn't make or switching port.
@@ -57,6 +59,7 @@ type Asking =
 	| { readonly kind: "attached"; readonly port: number }
 	| { readonly kind: "switch"; readonly port: number }
 	| { readonly kind: "change" }
+	| { readonly kind: "public" }
 	| undefined;
 
 /** The preview of `machine` as the person sees it from `session`. */
@@ -76,6 +79,11 @@ export function MachinePreview({ session, machine }: { readonly session: Session
 	const [asking, setAsking] = useState<Asking>(undefined);
 	const [check, setCheck] = useState<PreviewCheck | undefined>(undefined);
 	const [closed, setClosed] = useState(false);
+	// A private preview's link (its key after `#`), from the server for this page only.
+	const [link, setLink] = useState<string | undefined>(undefined);
+	// The frame's gate said this browser keeps its cookie out of the frame.
+	const [blocked, setBlocked] = useState(false);
+	const [notice, setNotice] = useState<string | undefined>(undefined);
 	// The person chose to type a port rather than take the one suggested.
 	const [manual, setManual] = useState(false);
 	const preview = held?.data.preview ?? null;
@@ -101,8 +109,22 @@ export function MachinePreview({ session, machine }: { readonly session: Session
 	useEffect(() => {
 		// Only once the machine is known to be awake: a check wakes it, and the frame would meet boxd's check.
 		if (openKey === undefined || held === undefined || asleep !== false) return;
-		checking.run(async (ctx) => setCheck(await held.plain.check(ctx)));
-	}, [openKey, asleep]);
+		checking.run(async (ctx) => {
+			setCheck(await held.plain.check(ctx));
+			setLink(held.data.preview?.private === true ? await held.plain.link(ctx) : undefined);
+		});
+	}, [openKey, asleep, preview?.private]);
+	// The gate's opener tells the page when the browser kept its cookie out of the frame.
+	const origin = preview?.url;
+	useEffect(() => {
+		if (origin === undefined) return;
+		const listen = (event: MessageEvent) => {
+			if (event.origin === origin && (event.data as { boxdPi?: unknown } | null)?.boxdPi === "blocked")
+				setBlocked(true);
+		};
+		window.addEventListener("message", listen);
+		return () => window.removeEventListener("message", listen);
+	}, [origin]);
 	if (hold.kind === "unavailable")
 		return <Centered data="unavailable" text={hold.why ?? t("previewNotBoxd")} title={t("previewCantTitle")} />;
 	if (hold.kind === "failed") return <Centered text={hold.error} title={t("previewCantTitle")} />;
@@ -132,7 +154,24 @@ export function MachinePreview({ session, machine }: { readonly session: Session
 			setTyped(undefined);
 			await held.plain.wake(ctx);
 			setCheck(await held.plain.check(ctx));
+			if (preview?.private === true) setLink(await held.plain.link(ctx));
+			setBlocked(false);
 			setLoading(true);
+			setShown((n) => n + 1);
+		});
+	const makePublic = (open: boolean) =>
+		acting.run(async (ctx) => {
+			await held.plain.setPublic({ public: open }, ctx);
+			setAsking(undefined);
+			setLink(open ? undefined : await held.plain.link(ctx));
+			setBlocked(false);
+			setShown((n) => n + 1);
+		});
+	const newLink = () =>
+		acting.run(async (ctx) => {
+			setLink(await held.plain.newLink(ctx));
+			setNotice(t("previewNewLinkDone"));
+			setTimeout(() => setNotice(undefined), 4000);
 			setShown((n) => n + 1);
 		});
 	const changePort = (on: boolean) => {
@@ -213,6 +252,20 @@ export function MachinePreview({ session, machine }: { readonly session: Session
 			{children}
 		</div>
 	);
+	if (asking?.kind === "public")
+		return root(
+			<Centered data="ask-public" text={t("previewMakePublicText")} title={t("previewMakePublicTitle")}>
+				<div className={styles.row}>
+					<Button data-boxd-preview-confirm-public disabled={acting.pending} onClick={() => makePublic(true)}>
+						{t("previewMakePublic")}
+					</Button>
+					<Button hierarchy="secondary" onClick={() => setAsking(undefined)}>
+						{t("previewCancel")}
+					</Button>
+				</div>
+				<ErrorLine text={acting.error} />
+			</Centered>,
+		);
 	if (asking?.kind === "attached" || asking?.kind === "switch") {
 		const confirmPort = String(asking.port);
 		return root(
@@ -292,7 +345,11 @@ export function MachinePreview({ session, machine }: { readonly session: Session
 		);
 	}
 	const address = addressOf(preview.url, typed === undefined ? path : pathOf(preview.url, typed));
-	const newTab = () => window.open(address, "_blank", "noopener,noreferrer");
+	// A private preview opens through its link (the key after `#`); none yet: nothing loads.
+	const src = !preview.private ? address : link === undefined ? undefined : linkTo(link, path);
+	const newTab = () => {
+		if (src !== undefined) window.open(src, "_blank", "noopener,noreferrer");
+	};
 	const busy = loading || acting.pending || checking.pending || asleep === null;
 	return root(
 		<>
@@ -321,7 +378,16 @@ export function MachinePreview({ session, machine }: { readonly session: Session
 					title={address}
 					value={typed ?? pathOnly(path)}
 				/>
-				<LinkChip signIn={preview.signIn} url={preview.url} />
+				{preview.private ? (
+					<PrivateChip
+						disabled={acting.pending || link === undefined}
+						link={link}
+						onMakePublic={() => setAsking({ kind: "public" })}
+						onNewLink={newLink}
+					/>
+				) : (
+					<LinkChip signIn={preview.signIn} url={preview.url} />
+				)}
 				<ToolButton
 					data="data-boxd-preview-reload"
 					disabled={acting.pending}
@@ -331,17 +397,51 @@ export function MachinePreview({ session, machine }: { readonly session: Session
 				/>
 				<ToolButton
 					data="data-boxd-preview-new-tab"
-					href={address}
+					disabled={src === undefined}
+					href={preview.private ? undefined : address}
 					icon={OpenInNewIcon}
 					label={t("previewNewTab")}
 					onClick={newTab}
 				/>
-				<MoreMenu onChangePort={() => changePort(true)} onClose={close} url={preview.url} />
+				<MoreMenu
+					onChangePort={() => changePort(true)}
+					onClose={close}
+					onMakePrivate={preview.private || preview.signIn ? undefined : () => makePublic(false)}
+					url={preview.private ? link : preview.url}
+				/>
 				{busy ? <div className={styles.progress} data-boxd-preview-loading /> : null}
 			</div>
+			{preview.askPublic ? (
+				<output className={styles.notice} data-boxd-preview-ask-public>
+					<span>{t("previewAskPublicText")}</span>
+					<Button
+						data-boxd-preview-accept-public
+						density="compact"
+						disabled={acting.pending}
+						onClick={() => makePublic(true)}
+					>
+						{t("previewMakePublic")}
+					</Button>
+					<Button
+						data-boxd-preview-keep-private
+						density="compact"
+						disabled={acting.pending}
+						hierarchy="secondary"
+						onClick={() => makePublic(false)}
+					>
+						{t("previewKeepPrivate")}
+					</Button>
+				</output>
+			) : null}
+			{notice === undefined ? null : (
+				<output className={styles.notice} data-boxd-preview-notice>
+					{notice}
+				</output>
+			)}
 			<OpenBody
 				asking={asking?.kind === "change"}
 				asleep={asleep}
+				blocked={blocked}
 				busy={acting.pending}
 				check={check}
 				error={acting.error ?? checking.error}
@@ -351,7 +451,7 @@ export function MachinePreview({ session, machine }: { readonly session: Session
 				picker={portPicker(t("previewSwitch"), () => changePort(false))}
 				preview={preview}
 				shown={shown}
-				src={address}
+				src={src}
 			/>
 		</>,
 	);
@@ -366,7 +466,9 @@ function OpenBody(props: {
 	readonly busy: boolean;
 	readonly error: string | undefined;
 	readonly picker: ReactNode;
-	readonly src: string;
+	/** What the frame loads; none: nothing yet (a private preview's link is on its way). */
+	readonly src: string | undefined;
+	readonly blocked: boolean;
 	readonly shown: number;
 	readonly onLoaded: () => void;
 	readonly onTryAgain: () => void;
@@ -417,7 +519,18 @@ function OpenBody(props: {
 				</div>
 			</Centered>
 		);
-	if (check?.listening === "loopback") {
+	if (props.blocked)
+		return (
+			<Centered data="blocked" text={t("previewBlockedText")} title={t("previewBlockedTitle")}>
+				<div className={styles.row}>
+					<Button data-boxd-preview-blocked-tab onClick={props.onNewTab}>
+						{t("previewNewTab")}
+					</Button>
+				</div>
+			</Centered>
+		);
+	// The gate reaches an app on 127.0.0.1; only an open link can't.
+	if (check?.listening === "loopback" && !preview.private) {
 		const command = `npx vite --host 0.0.0.0 --port ${port}`;
 		return (
 			<Centered data="loopback" text={t("previewLoopbackText", port)} title={t("previewLoopbackTitle")}>
@@ -464,16 +577,20 @@ function OpenBody(props: {
 					<ErrorLine text={props.error} />
 				</div>
 			)}
-			<iframe
-				className={styles.frame}
-				data-boxd-preview-frame
-				key={`${props.shown} ${props.src}`}
-				onLoad={props.onLoaded}
-				// The app's own origin (a boxd address), never Pi's: its scripts, forms and popups work as in a tab.
-				sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads"
-				src={props.src}
-				title={preview.name === "" ? preview.url : preview.name}
-			/>
+			{props.src === undefined ? (
+				<div className={styles.frame} data-boxd-preview-waiting />
+			) : (
+				<iframe
+					className={styles.frame}
+					data-boxd-preview-frame
+					key={`${props.shown} ${props.src}`}
+					onLoad={props.onLoaded}
+					// The app's own origin (a boxd address), never Pi's: its scripts, forms and popups work as in a tab.
+					sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads"
+					src={props.src}
+					title={preview.name === "" ? preview.url : preview.name}
+				/>
+			)}
 		</>
 	);
 }
@@ -511,17 +628,88 @@ function LinkChip({ url, signIn }: { readonly url: string; readonly signIn: bool
 	);
 }
 
+/** A private preview's chip: a lock and "Private"; its menu copies the private link, makes a new one, or makes it public. */
+function PrivateChip(props: {
+	readonly link: string | undefined;
+	readonly disabled: boolean;
+	readonly onNewLink: () => void;
+	readonly onMakePublic: () => void;
+}) {
+	const { t } = useMessages(messages);
+	const popup = usePopup();
+	const [copied, setCopied] = useState<"yes" | "no" | undefined>(undefined);
+	const { link } = props;
+	const copy = (text: string) => {
+		navigator.clipboard.writeText(text).then(
+			() => setCopied("yes"),
+			() => setCopied("no"),
+		);
+		setTimeout(() => setCopied(undefined), 1500);
+	};
+	return (
+		<Menu.Root popup={popup}>
+			<Tip label={t("previewPrivateTip")}>
+				<Menu.Trigger
+					render={
+						<button
+							aria-label={t("previewPrivateTip")}
+							className={styles.chip}
+							data-boxd-preview-private=""
+							type="button"
+						/>
+					}
+				>
+					<LockIcon />
+					<span aria-live="polite" className={styles.chipText}>
+						{copied === "yes"
+							? t("previewCopied")
+							: copied === "no"
+								? t("previewCopyFailed")
+								: t("previewPrivateChip")}
+					</span>
+				</Menu.Trigger>
+			</Tip>
+			<Menu.Portal>
+				<Menu.Positioner align="end" sideOffset={4}>
+					<Menu.Popup data-boxd-preview-private-menu="">
+						<Menu.Item
+							data-boxd-preview-copy-private=""
+							disabled={props.disabled || link === undefined}
+							onClick={() => {
+								if (link !== undefined) copy(link);
+							}}
+						>
+							<span className={styles.menuItem}>
+								{t("previewCopyPrivateLink")}
+								<small className={styles.muted}>{t("previewPrivateLinkNote")}</small>
+							</span>
+						</Menu.Item>
+						<Menu.Item data-boxd-preview-new-link="" disabled={props.disabled} onClick={props.onNewLink}>
+							{t("previewNewLink")}
+						</Menu.Item>
+						<Menu.Item data-boxd-preview-make-public="" onClick={props.onMakePublic}>
+							{t("previewMakePublic")}
+						</Menu.Item>
+					</Menu.Popup>
+				</Menu.Positioner>
+			</Menu.Portal>
+		</Menu.Root>
+	);
+}
+
 /** Whether the pane under the bar shows the app (else a state in its place). */
 function framesApp(props: {
 	readonly preview: PreviewView;
 	readonly check: PreviewCheck | undefined;
 	readonly asleep: boolean | null;
 	readonly asking: boolean;
+	readonly blocked: boolean;
 }): boolean {
 	const { check } = props;
-	if (props.asking || props.asleep !== false || props.preview.signIn) return false;
+	if (props.asking || props.blocked || props.asleep !== false || props.preview.signIn) return false;
 	if (check === undefined) return true;
-	if (check.listening === "loopback" || check.listening === "no" || check.answer === null) return false;
+	if ((check.listening === "loopback" && !props.preview.private) || check.listening === "no" || check.answer === null)
+		return false;
 	return check.answer.status !== 502 && !check.answer.challenge && check.answer.framable;
 }
 
@@ -545,8 +733,13 @@ function Centered(props: {
 	);
 }
 
-/** The bar's "…" menu: Copy link, Change port, Close preview. */
-function MoreMenu(props: { readonly url: string; readonly onChangePort: () => void; readonly onClose: () => void }) {
+/** The bar's "…" menu: Copy link (a private preview's private link), Make private (a public one), Change port, Close. */
+function MoreMenu(props: {
+	readonly url: string | undefined;
+	readonly onChangePort: () => void;
+	readonly onClose: () => void;
+	readonly onMakePrivate: (() => void) | undefined;
+}) {
 	const { t } = useMessages(messages);
 	const popup = usePopup();
 	const copying = useAction();
@@ -564,10 +757,19 @@ function MoreMenu(props: { readonly url: string; readonly onChangePort: () => vo
 					<Menu.Popup data-boxd-preview-menu="">
 						<Menu.Item
 							data-boxd-preview-copy-link=""
-							onClick={() => copying.run(() => navigator.clipboard.writeText(props.url))}
+							disabled={props.url === undefined}
+							onClick={() => {
+								const { url } = props;
+								if (url !== undefined) copying.run(() => navigator.clipboard.writeText(url));
+							}}
 						>
 							{t("previewCopyLink")}
 						</Menu.Item>
+						{props.onMakePrivate === undefined ? null : (
+							<Menu.Item data-boxd-preview-make-private="" onClick={props.onMakePrivate}>
+								{t("previewMakePrivate")}
+							</Menu.Item>
+						)}
 						<Menu.Item data-boxd-preview-change-port="" onClick={props.onChangePort}>
 							{t("previewChangePort")}
 						</Menu.Item>
@@ -716,6 +918,14 @@ export function tabNameOf(preview: Pick<PreviewView, "name" | "title" | "port">)
 /** The address of `path` at `url`: a path without its leading slash gets one. */
 export function addressOf(url: string, path: string): string {
 	return `${url}${pathOnly(path)}`;
+}
+
+/** A private link that opens `path` (the gate's opener goes on there): `?to=` before the key's `#`. */
+export function linkTo(link: string, path: string): string {
+	const at = link.indexOf("#");
+	const to = pathOnly(path);
+	if (at < 0 || to === "/") return link;
+	return `${link.slice(0, at)}?to=${encodeURIComponent(to)}${link.slice(at)}`;
 }
 
 /** `path` with its leading slash. */

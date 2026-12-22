@@ -289,3 +289,23 @@
 	white-space: nowrap;
 	font: var(--semantic-typography-code-secondary);
 }
+
+/* A line under the bar: an agent's ask to make the preview public, or what an action did. */
+.notice {
+	display: flex;
+	flex: none;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	padding: var(--semantic-dimension-space-padding-xx-small) var(--semantic-dimension-space-padding-x-small);
+	border-block-end: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+	font: var(--semantic-typography-ui-secondary);
+	color: var(--semantic-color-text-primary);
+}
+
+/* A menu item with a second, quieter line. */
+.menuItem {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}

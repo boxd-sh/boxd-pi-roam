@@ -23,7 +23,9 @@ They test the key, add a connection, create a machine, reach it as Files does (c
 terminal, an HTTP request from the machine), run an agent there with a scripted model (bash, read, write, edit), go on
 after a hibernation and a server restart, run two sessions on two machines at once, let an idle machine hibernate while
 Pi holds it, check that a session's worker never has the key, and delete each machine they created through the
-plugin's own delete, also after a failed case. `npm run test:screens` takes screenshots of the Settings pages
+plugin's own delete, also after a failed case. `copies.e2e.ts` forks a sleeping machine, saves a snapshot and makes a
+machine from it, and lets an agent make machines within a connection's limits (ten at once too); it deletes every
+machine and the snapshot it made, through the plugin. `npm run test:screens` takes screenshots of the Settings pages
 (`PI_ROAM_BROWSER_TESTS=1 CHROMIUM_BIN=...`).
 
 ## Install a packed version

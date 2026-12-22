@@ -114,16 +114,17 @@ export const messages = machinesPlugin.messages({
 		// The live preview: the panel
 		preview: "Preview",
 		previewStartTitle: "Preview an app",
-		previewStartText: "Pick the port your app listens on. Pi points this machine's address at it.",
+		previewStartText: "Pick the port your app listens on. Pi shows it here, private to you.",
 		previewListening: "Listening now",
 		previewSuggestTitle: (port: string) => `Port ${port} is listening`,
-		previewSuggestText: "Preview it here. Pi points this machine's address at it.",
+		previewSuggestText: "Preview it here, private to you.",
 		previewAnotherPort: "Another port",
 		previewLoopbackOnly: "127.0.0.1 only",
 		previewPort: "Port",
 		previewOpen: "Open preview",
 		previewOpening: "Opening…",
-		previewOpenLinkNote: "Anyone with the link can open your app.",
+		previewOpenLinkNote:
+			"Private: the machine's address opens your app only with its private link. Keep the app on 127.0.0.1 and no other address reaches it.",
 		previewClosedNote:
 			"Preview closed: the address is back as it was. A server on 0.0.0.0 on a common web port stays reachable, as the README explains.",
 		previewNoMachine:
@@ -133,7 +134,7 @@ export const messages = machinesPlugin.messages({
 		previewNoRight: "Opening a preview changes the machine's main address: it needs Edit on the machine.",
 		previewAttachedTitle: (name: string) => `Change ${name}'s address?`,
 		previewAttachedConfirm: (name: string, port: string) =>
-			`Pi didn't make ${name}. The preview points its main address at port ${port} and makes your app an open link. Pi puts the address back when you close it.`,
+			`Pi didn't make ${name}. The preview points its main address at port ${port}, through Pi's gate, and puts it back when you close it.`,
 		previewConfirm: "Open preview",
 		previewSwitchTitle: (port: string) => `Switch to port ${port}?`,
 		previewSwitchConfirm: (from: string, to: string) =>
@@ -180,17 +181,109 @@ export const messages = machinesPlugin.messages({
 		previewAttachedAgent:
 			"This machine was attached: a person opens its preview, from the session's Preview panel. Ask them to.",
 		previewSignIn:
-			"This machine's address asks for a boxd sign-in, and Pi never changes that. Open the preview without Anyone with the link (agents: without public): it opens for people signed in to boxd, in a new tab.",
-		previewOpenLink:
-			"A boxd preview is an open link: anyone with it can open your app. Tick Anyone with the link to open it (agents: pass public: true, and tell the person).",
+			"This machine's address asks for a boxd sign-in, and Pi never changes that. Open the preview without public: it opens for people signed in to boxd, in a new tab.",
 		previewOtherPort: (port: string) =>
 			`Port ${port} is previewed on this machine, and a machine previews one port at a time. Close that preview first, or switch it in the Preview panel.`,
 		previewLoopback: (port: string) =>
-			`Port ${port} listens on 127.0.0.1 only, which the machine's address can't reach. Start the app on 0.0.0.0 (for Vite: --host 0.0.0.0, and server.allowedHosts: [".boxd.sh"] in vite.config.js), then open the preview.`,
+			`Port ${port} listens on 127.0.0.1 only, which a public address can't reach. Keep the preview private, or start the app on 0.0.0.0 (for Vite: --host 0.0.0.0, and server.allowedHosts: [".boxd.sh"] in vite.config.js) and make it public.`,
 		previewPrivate:
 			"Pi never changes whether boxd asks for a sign-in at this address, so it can't make the preview public or private.",
 		previewUnavailable: "The machine can't show a preview now.",
+		previewGatePort: (port: string) => `Port ${port} is the private preview's own. Start your app on another port.`,
+		previewNotPrivate: "This preview isn't private, so it has no private link.",
+		// Private previews: the bar's chip and its menu
+		previewPrivateChip: "Private",
+		previewPrivateTip: "The machine's address opens your app only with its private link.",
+		previewCopyPrivateLink: "Copy private link",
+		previewPrivateLinkNote: "Anyone with this link can open it until you close the preview.",
+		previewNewLink: "New link",
+		previewNewLinkDone: "New link made. The old one no longer opens the app.",
+		previewMakePublic: "Make public",
+		previewMakePrivate: "Make private",
+		previewMakePublicTitle: "Make the preview public?",
+		previewMakePublicText:
+			'Anyone with the address can then open your app, with no private link. Your app must listen on 0.0.0.0, and a Vite dev server needs server.allowedHosts: [".boxd.sh"].',
+		previewAskPublicText: "The agent asks to make this preview public: anyone with the address could open your app.",
+		previewKeepPrivate: "Keep private",
+		previewBlockedTitle: "This browser keeps the preview out of the panel",
+		previewBlockedText: "It blocks the private preview's cookie in a frame. Open the app in a new tab.",
 		minutes: (n: string) => `${n} min`,
 		hours: (n: string) => `${n} h`,
+		// Forks, snapshots and machines agents make
+		tickRemoveSnapshot: "Delete snapshots",
+		tickAgents: "Agents make machines",
+		fork: "Fork this machine",
+		forkTitle: (name: string) => `Fork ${name}?`,
+		forkText:
+			"The fork is a new machine with this one's memory and files: programs running here keep running there. It has its own public address, which Pi points back at the port boxd finds itself, so a preview open here isn't published there.",
+		forkAttached:
+			"Pi didn't make this machine. Its fork is made isolated: no org network, no metadata endpoint, no boxd CLI, even where this one has them.",
+		forkDeleteAfter: "Delete the fork after (hours)",
+		forkDeleteAfterHint: "Empty: never, whatever this machine's own timer says.",
+		forkRun: "Fork",
+		forking: "Forking…",
+		forkMade: (name: string) => `Made ${name}. Find it with the machines here.`,
+		copiedFork: (name: string) => `A fork of ${name}.`,
+		copiedSnapshot: (name: string) => `Made from snapshot ${name}.`,
+		copiedListening: (ports: string) =>
+			`Still listening in it: ${ports}. Its address finds a common web port itself (such as 3000): a server on 0.0.0.0 there is open to anyone with the address. Stop what you don't need.`,
+		copiedListeningOnly: (ports: string) => `Still listening in it: ${ports}.`,
+		copiedClosed:
+			"Its address answers nothing for now: the machine it copies had a private preview, and an app here listens where boxd would find it by itself. Open a preview here to show it.",
+		copiedLoopback: (ports: string) =>
+			`Still listening in it on 127.0.0.1 only: ${ports}. Its address can't reach that.`,
+		copiedNothing: "Nothing listens in it on a port.",
+		madeByAgent: "Made by an agent",
+		madeByAgentIn: "in",
+		madeByPerson: "Made by a person in Pi.",
+		fromSnapshot: "Create from a snapshot",
+		pickSnapshot: "Snapshot",
+		loadSnapshots: "Load snapshots",
+		noSnapshots: "No snapshots in this org and region.",
+		snapshotLine: (size: string, when: string) => `${size} · ${when}`,
+		snapshotArchived: "archived: boxd restores it first, try again in a few minutes",
+		snapshotSlow: "The first machine made from a new snapshot takes a few seconds more.",
+		saveSnapshot: "Save a snapshot",
+		snapshotName: "Snapshot name",
+		snapshotSecrets:
+			"A snapshot holds this machine's memory and files, secrets included. Anyone in your boxd org who can see snapshots can make a machine from it.",
+		snapshotHolds:
+			"A snapshot holds its machine's memory and files, secrets included: the new machine has them, and its programs run on.",
+		snapshotWakes: "The machine must run: Pi wakes it first.",
+		snapshotSaving: (name: string, seconds: string) => `Saving snapshot ${name}… ${seconds} s`,
+		snapshotReady: (name: string) => `Snapshot ${name} is ready.`,
+		snapshotFailed: (name: string) => `Snapshot ${name} failed.`,
+		snapshots: "Snapshots",
+		snapshotsHint: "The org's snapshots in this region. Pi deletes only the ones it saved.",
+		snapshotMine: "saved by this Pi",
+		deleteSnapshot: "Delete",
+		deleteSnapshotHint: (name: string) => `Type ${name} to delete this snapshot at boxd for good.`,
+		agentsHeading: "Agents",
+		agentsTitle: "Agents can create machines",
+		agentsCount: "Count their machines",
+		agentsHint:
+			"Lets a session's agents create, fork and snapshot machines with this connection. Their machines are always isolated and always hibernate when idle. They can't delete any.",
+		agentsMax: "Most machines agents made that exist at once",
+		agentsSize: "Largest size",
+		agentsDeleteAfter: "Delete agents' machines after (hours)",
+		agentsDeleteAfterHint: "Empty: never.",
+		agentsMade: (count: string, max: string) => `Agents' machines that exist now: ${count} of ${max}.`,
+		// Refusals
+		forkSource: "That machine is not one of this connection's.",
+		agentsNoAttach: "Attach a machine from Settings, as a person.",
+		agentsAttached: "Agents fork and snapshot only machines Pi created. Ask a person to do it.",
+		agentsOff:
+			"Agents may not create machines with this connection. Ask a person to switch on Agents can create machines in the connection's Settings.",
+		agentsFull:
+			"Agents made the most machines this connection allows, and they still exist. Work on one of them, or ask a person to delete one or raise the maximum in the connection's Settings.",
+		agentsSnapshotsFull:
+			"Agents saved the most snapshots this connection allows, and they still exist. Ask a person to delete one or raise the maximum in the connection's Settings.",
+		agentsMaxSnapshots: "Most snapshots agents saved that exist at once",
+		agentsTooBig: "That size is larger than agents may create with this connection. Ask for a smaller one.",
+		agentsNoSnapshotMake: "Agents make new machines and forks. Ask a person to make one from a snapshot.",
+		snapshotBusy: "A snapshot of this machine is being saved. Wait until it is ready.",
+		snapshotTaken: "A snapshot of that name exists. Pick another name.",
+		notOurSnapshot: "Pi deletes only snapshots it saved. Delete others from the boxd console.",
+		forkAsk: "Pi didn't make this machine: confirm the fork first.",
 	},
 });

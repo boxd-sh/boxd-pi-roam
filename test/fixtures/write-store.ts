@@ -2,6 +2,8 @@
 // machine and an attached one. `store-early.db` was written this way by the first build people installed. To add one for a
 // later version, check that version out beside this one, copy this folder's two .ts files into it, and run there:
 //   node --import @earendil-works/pi-roam/v1/testing/register test/fixtures/write-store.ts <store file>
+// The records below have the shapes of the version that wrote `store-early.db` (accounts and machines at version 1),
+// so they are cast: today's types have more fields.
 
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import type { BoxdAccountId, BoxdMachineId } from "../../contract.ts";
@@ -24,7 +26,7 @@ await onStore(path, async (host) => {
 				keySavedAt: 1_766_000_000_000,
 				revision: 2,
 				problem: null,
-			},
+			} as never,
 		},
 		context,
 	);
@@ -41,7 +43,7 @@ await onStore(path, async (host) => {
 				problem: null,
 				hibernateAfter: 1800,
 				plannedName: "t-made",
-			},
+			} as never,
 		},
 		context,
 	);
@@ -55,7 +57,7 @@ await onStore(path, async (host) => {
 				settings: null,
 				phase: "ready",
 				problem: { message: messages.message("badKey"), details: "boxd refused the key" },
-			},
+			} as never,
 		},
 		context,
 	);
