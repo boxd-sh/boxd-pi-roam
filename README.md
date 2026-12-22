@@ -1,13 +1,13 @@
 # boxd machines
 
-Give your [Pi Roam](https://github.com/earendil-works/pi/tree/main/apps/roam) agents their own cloud computer, and see the
-app they build beside the chat.
+Give your [Pi Roam](https://github.com/earendil-works/pi/tree/main/apps/roam) agents their own cloud computer, and see
+the app they build beside the chat.
 
 [![An agent in Pi Roam starts an app on a boxd machine and opens it in the preview beside the chat](assets/demo.webp)](assets/demo.mp4)
 
-By default, Pi Roam's agents work on the computer Pi runs on. This plugin adds [boxd](https://boxd.sh?ref=boxd-pi-roam) machines
-as a place to work: full Linux VMs in the cloud, each with its own disk. The agents' commands and files, your terminals
-and the Files view all run there.
+By default, Pi Roam's agents work on the computer Pi runs on. This plugin adds
+[boxd](https://boxd.sh?ref=boxd-pi-roam) machines as a place to work: full Linux VMs in the cloud, each with its own
+disk. The agents' commands and files, your terminals and the Files view all run there.
 
 - **Ready in about a second.** Create a machine from Pi's Settings, or use one you already have.
 - **Sleeps when nobody uses it.** The machine hibernates with its programs in memory. The next command wakes it in about
@@ -15,6 +15,8 @@ and the Files view all run there.
 - **Live preview.** Ask the agent to show you the app. It opens in a panel beside the chat, private to you, and hot
   reload works.
 - **No SSH.** You need one boxd API key. It stays on Pi's server, and agents never get it.
+
+![A terminal on the boxd machine beside the chat, running the app's build](assets/terminal.webp)
 
 ## Install
 
@@ -25,7 +27,8 @@ npm install -g --ignore-scripts @earendil-works/pi-roam@latest
 pi-roam
 ```
 
-Open the link it prints. It works once; run `pi-roam` again for a new one. With Pi running, add the plugin from a second terminal:
+Open the link it prints. It works once; run `pi-roam` again for a new one. With Pi running, add the plugin from a
+second terminal:
 
 ```sh
 pi-roam plugin install npm:boxd-pi-roam
@@ -56,7 +59,8 @@ A new Pi first asks for a model provider, because sessions need one. Then:
 1. **Get an API key** from the [boxd console](https://app.boxd.sh/keys?ref=boxd-pi-roam), or run
    `boxd auth keys create pi-roam`.
 2. **Connect boxd.** In the Coding app, open **Settings** (the gear at the bottom of the sidebar), then **New here** and
-   **boxd connection**. Paste the key, fill in your org and region (such as `fra` or `nyc`), press **Test connection**, and make it.
+   **boxd connection**. Paste the key, fill in your org and region (such as `fra` or `nyc`), press
+   **Test connection**, and make it.
 3. **Add a machine.** **New here**, **Machines**, **boxd machine**. Create a new one, or pick one you have.
 4. **Start a session on it.** Under the message box, open **Work …**, then **Choose a folder…**, and pick your machine.
 
@@ -70,8 +74,11 @@ The agent starts the app on the machine and opens it beside the chat. You can op
 the session's tabs, choose **Preview**, and pick the port.
 
 A preview is private: the machine's address opens the app only with its private link. Keep the app on `127.0.0.1`, and
-no other address reaches it; a Vite dev server needs no settings. The lock **Private** in the bar has **Copy private link** (anyone with it can open the app
-until you close the preview) and **New link** (the old link stops working).
+no other address reaches it; a Vite dev server needs no settings. The lock **Private** in the bar has
+**Copy private link** (anyone with it can open the app until you close the preview) and **New link** (the old link stops
+working).
+
+![A shop app the agent built, open in the preview beside the chat, with the Private menu open: Copy private link, New link, Make public](assets/preview.webp)
 
 To let anyone with the address in, choose **Make public** there. An agent can only ask for it; you confirm in the panel.
 A public app must listen on `0.0.0.0`. For a Vite dev server:
@@ -93,14 +100,35 @@ A machine previews one port at a time. A preview of an app with hot reload keeps
 
 ## Forks, snapshots and agents
 
-- **Fork this machine**, in a machine's Settings, makes a copy: memory, files and running programs.
-  The fork has its own public address, pointed back at the port boxd finds. Its Settings say what still listens.
-- **Save a snapshot** there too. **Create from a snapshot** is the third choice when you add a machine.
-  A snapshot holds the machine's memory and files, secrets included.
-- **Agents can create machines** is a switch on the boxd connection, off by default. Agents then create, fork and
-  snapshot machines, up to a maximum (3 machines, 3 snapshots by default), isolated, hibernating, deleted after
-  24 hours by default.
-  They can't delete any. Each shows "Made by an agent" with its session.
+### Forks
+
+**Fork this machine**, in a machine's Settings, makes a copy: memory, files and running programs.
+The fork has its own public address, pointed back at the port boxd finds. Its Settings say what still listens.
+
+![The Fork this machine part of a machine's Settings, asking to confirm, with an optional delete-after time](assets/fork.webp)
+
+Only the machine is copied, not the chat. Secrets on the machine are copied too. Each fork is billed as its own machine.
+
+### Snapshots
+
+**Save a snapshot** is in a machine's Settings too. **Create from a snapshot** is the third choice when you add a
+machine.
+A snapshot holds the machine's memory and files, secrets included.
+
+![Adding a boxd machine from a snapshot: three snapshots of the shop app with their sizes and dates](assets/snapshot.webp)
+
+### Agents
+
+**Agents can create machines** is a switch on the boxd connection, off by default. Agents then create, fork and
+snapshot machines, up to a maximum (3 machines, 3 snapshots by default), isolated, hibernating, deleted after
+24 hours by default.
+They can't delete any. Each shows "Made by an agent" with its session.
+
+![The Agents can create machines switch on the boxd connection, with its limits](assets/agents.webp)
+
+Ask for a fork, and the agent makes it and moves its session there:
+
+![An agent asked to fork the machine and try the new checkout there: its steps fork the machine and move the session, and its answer says the original is untouched](assets/agent-fork.webp)
 
 ## Good to know
 
