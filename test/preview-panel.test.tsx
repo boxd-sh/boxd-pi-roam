@@ -9,6 +9,8 @@
 //   Change port and Close preview), the app's frame under it; the path loads on Enter; switching port asks first;
 // - in the app's place: Wake while the machine sleeps (never boxd's check), the new tab behind a sign-in, the command for
 //   an app on 127.0.0.1 only, Try again when nothing answers (or 502), the new tab for an app that refuses frames;
+// - nothing answering: looks again by itself for a while (the app shows once it answers), then stops and leaves Try
+//   again; never while the machine sleeps or the page is hidden, and not after a close or a switch of port;
 // - the tab's name (the preview's, else its port) and the opener that shows the panel when the agents open a preview.
 
 import assert from "node:assert/strict";
@@ -19,8 +21,9 @@ import { ids } from "@earendil-works/pi-roam/v1/testing";
 import { type PageStandIns, pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
 import { waitFor } from "@testing-library/dom";
 import { BoxdPreviews, type ListeningPort, type PreviewCheck, type PreviewView } from "../contract.ts";
-import { MachinePreview, OpenerOf, TabNameOf, tabNameOf } from "../preview-panel.tsx";
+import { MachinePreview, OpenerOf, type Recheck, TabNameOf, tabNameOf } from "../preview-panel.tsx";
 import machinesWeb from "../web.tsx";
+import { assertListItemsInLists } from "./list-items.ts";
 
 const session = ids.workspace("s1") as never;
 const machine = "m1" as MachineId;
@@ -46,7 +49,11 @@ const LINK = `${URL_}/__boxd-pi/open#k1`;
 
 let page: PageStandIns | undefined;
 afterEach(async () => {
-	await page?.close(context);
+	try {
+		if (page !== undefined) assertListItemsInLists();
+	} finally {
+		await page?.close(context);
+	}
 	page = undefined;
 });
 
@@ -55,6 +62,8 @@ type Options = {
 	attached?: boolean;
 	preview?: PreviewView | null;
 	check?: PreviewCheck;
+	/** Each check's answer, from the number of checks so far (over `check`). */
+	checkOf?: (checks: number) => PreviewCheck;
 	asleep?: boolean | null;
 	ports?: ListeningPort[];
 };
@@ -96,7 +105,8 @@ async function standIn(options: Options, render: () => import("react").ReactNode
 									},
 									check: async () => {
 										calls.push("check");
-										return options.check ?? OK;
+										const checks = calls.filter((call) => call === "check").length;
+										return options.checkOf?.(checks) ?? options.check ?? OK;
 									},
 									wake: async () => {
 										calls.push("wake");
@@ -135,7 +145,8 @@ async function standIn(options: Options, render: () => import("react").ReactNode
 	return { on, opened, calls, preview: () => preview!, asleep: () => asleep! };
 }
 
-const panel = (options: Options) => standIn(options, () => <MachinePreview machine={machine} session={session} />);
+const panel = (options: Options, recheck?: Recheck) =>
+	standIn(options, () => <MachinePreview machine={machine} recheck={recheck} session={session} />);
 
 const el = (selector: string) =>
 	waitFor(() => {
@@ -150,6 +161,19 @@ async function typeIn(on: PageStandIns, selector: string, text: string) {
 	const field = (await el(selector)) as HTMLInputElement;
 	await on.user.clear(field);
 	await on.user.type(field, text);
+}
+
+/** Looks again quickly, for the tests: every 20 ms for 300 ms, or every 40 ms for 10 s. */
+const FAST: Recheck = { every: 20, for: 300 };
+const SLOW: Recheck = { every: 40, for: 10_000 };
+const count = (calls: readonly string[], call: string) => calls.filter((one) => one === call).length;
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Makes the page hidden (a background tab) or visible again. */
+function hidden(on: boolean) {
+	if (on) Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+	else delete (document as { visibilityState?: unknown }).visibilityState;
+	document.dispatchEvent(new Event("visibilitychange"));
 }
 
 describe("the Preview panel's tab name", () => {
@@ -300,6 +324,80 @@ describe("the Preview panel", () => {
 			await page?.close(context);
 			page = undefined;
 		}
+	});
+
+	it("looks again while nothing answers, and shows the app once it does, by itself", async () => {
+		const NOTHING: PreviewCheck = { ...OK, listening: "no" };
+		const { calls } = await panel({ preview: OPEN, checkOf: (n) => (n < 4 ? NOTHING : OK) }, FAST);
+		await state("nothing");
+		await el("[data-boxd-preview-frame]");
+		const checks = count(calls, "check");
+		assert.equal(checks, 4);
+		await pause(150);
+		assert.equal(count(calls, "check"), checks, "no look once the app answers");
+	});
+
+	it("stops looking after a while and leaves Try again, which still checks", async () => {
+		const { on, calls } = await panel(
+			{ preview: OPEN, check: { ...OK, answer: { ...OK.answer!, status: 502 } } },
+			FAST,
+		);
+		await state("nothing");
+		await pause(FAST.for + 150);
+		const checks = count(calls, "check");
+		assert.ok(checks >= 3 && checks <= 1 + FAST.for / FAST.every, `looked ${checks - 1} times in the window`);
+		await pause(150);
+		assert.equal(count(calls, "check"), checks, "no look after the window");
+		await on.user.click(await el("[data-boxd-preview-try-again]"));
+		await waitFor(() => assert.equal(count(calls, "check"), checks + 1));
+	});
+
+	it("doesn't look while the machine sleeps or the page is hidden", async () => {
+		const { calls, asleep } = await panel({ preview: OPEN, check: { ...OK, listening: "no" } }, SLOW);
+		await state("nothing");
+		await waitFor(() => assert.ok(count(calls, "check") >= 2));
+		hidden(true);
+		try {
+			await pause(SLOW.every);
+			const checks = count(calls, "check");
+			await pause(SLOW.every * 3);
+			assert.equal(count(calls, "check"), checks, "no look while the page is hidden");
+			hidden(false);
+			await waitFor(() => assert.ok(count(calls, "check") > checks, "looks again once visible"));
+		} finally {
+			hidden(false);
+		}
+		asleep().set(true);
+		await state("asleep");
+		const checks = count(calls, "check");
+		await pause(SLOW.every * 3);
+		assert.equal(count(calls, "check"), checks, "no look at a sleeping machine (a check would wake it)");
+		assert.equal(calls.includes("wake"), false);
+	});
+
+	it("stops looking when the preview closes or switches port", async () => {
+		const closing = await panel({ preview: OPEN, check: { ...OK, listening: "no" } }, SLOW);
+		await state("nothing");
+		await waitFor(() => assert.ok(count(closing.calls, "check") >= 2));
+		await closing.on.user.click(await el("[data-boxd-preview-more]"));
+		await closing.on.user.click(await el("[data-boxd-preview-close]"));
+		await el("[data-boxd-preview-closed]");
+		const checks = count(closing.calls, "check");
+		await pause(SLOW.every * 3);
+		assert.equal(count(closing.calls, "check"), checks, "no look after close");
+		await page?.close(context);
+		page = undefined;
+		const NOTHING: PreviewCheck = { ...OK, listening: "no" };
+		let port = OPEN.port;
+		const switching = await panel({ preview: OPEN, checkOf: () => (port === OPEN.port ? NOTHING : OK) }, SLOW);
+		await state("nothing");
+		await waitFor(() => assert.ok(count(switching.calls, "check") >= 2));
+		port = 3000;
+		switching.preview().set({ ...OPEN, port, at: OPEN.at + 1 });
+		await el("[data-boxd-preview-frame]");
+		const after = count(switching.calls, "check");
+		await pause(SLOW.every * 3);
+		assert.equal(count(switching.calls, "check"), after, "the old port's looks stopped with the switch");
 	});
 
 	it("closes the preview from its menu and says what stays reachable", async () => {

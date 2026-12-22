@@ -18,12 +18,19 @@ import { MachineSettings } from "../machine-settings.tsx";
 import { messages } from "../messages.ts";
 import machinesWeb from "../web.tsx";
 import { COPIES_NONE } from "./copies-stand-in.ts";
+import { assertListItemsInLists } from "./list-items.ts";
 
 const pi = ids.workspace("pi");
 const box = ids.thing("b1", BoxdMachine);
 
 let page: PageStandIns | undefined;
-afterEach(() => page?.close(context));
+afterEach(async () => {
+	try {
+		if (page !== undefined) assertListItemsInLists();
+	} finally {
+		await page?.close(context);
+	}
+});
 
 const PASSED: TestResult = {
 	ok: true,

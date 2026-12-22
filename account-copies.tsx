@@ -6,6 +6,7 @@ import { Button, Field, Input, Radio, SelectionControlAndLabel, Stack, Text } fr
 import {
 	ErrorLine,
 	RowHeading,
+	RowList,
 	SwitchRow,
 	type ThingSettingsProps,
 	useAction,
@@ -51,19 +52,21 @@ export function AgentsSection({ edit, readOnly }: { readonly edit: Edit; readonl
 	return (
 		<Stack data-boxd-agents gap="small">
 			<RowHeading>{t("agentsHeading")}</RowHeading>
-			<SwitchRow
-				checked={limits.on}
-				data={{ "data-boxd-agents-on": String(limits.on) }}
-				description={t("agentsHint")}
-				disabled={readOnly || saving.pending}
-				label={t("agentsTitle")}
-				{...(readOnly
-					? {}
-					: {
-							// The switch alone: unsaved edits of the limits wait for Save.
-							onChange: (on: boolean) => saving.run((ctx) => edit.setAgents({ ...limits, on }, ctx)),
-						})}
-			/>
+			<RowList>
+				<SwitchRow
+					checked={limits.on}
+					data={{ "data-boxd-agents-on": String(limits.on) }}
+					description={t("agentsHint")}
+					disabled={readOnly || saving.pending}
+					label={t("agentsTitle")}
+					{...(readOnly
+						? {}
+						: {
+								// The switch alone: unsaved edits of the limits wait for Save.
+								onChange: (on: boolean) => saving.run((ctx) => edit.setAgents({ ...limits, on }, ctx)),
+							})}
+				/>
+			</RowList>
 			{readOnly ? null : (
 				<Stack gap="small">
 					<Field.Root invalid={max === undefined}>

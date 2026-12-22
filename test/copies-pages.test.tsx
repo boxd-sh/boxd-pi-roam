@@ -31,6 +31,7 @@ import { MachineMake } from "../machine-make.tsx";
 import { MachineSettings } from "../machine-settings.tsx";
 import machinesWeb from "../web.tsx";
 import { COPIES_NONE } from "./copies-stand-in.ts";
+import { assertListItemsInLists } from "./list-items.ts";
 
 const pi = ids.workspace("pi");
 const box = ids.thing("b1", BoxdMachine);
@@ -39,7 +40,11 @@ const NO_ROUTE = { value: undefined, inner: [], go: () => {}, replace: () => {} 
 
 let page: PageStandIns | undefined;
 afterEach(async () => {
-	await page?.close(context);
+	try {
+		if (page !== undefined) assertListItemsInLists();
+	} finally {
+		await page?.close(context);
+	}
 	page = undefined;
 });
 
@@ -380,6 +385,7 @@ describe("a connection's agents and snapshots", () => {
 		// An edit not saved yet: the switch saves the switch alone.
 		await type(on, "[data-boxd-agents-max]", "9");
 		const toggle = document.querySelector<HTMLElement>("[data-boxd-agents] [role='switch']")!;
+		assert.equal(toggle.closest("li")?.parentElement?.tagName, "UL", "the switch's row sits in a RowList");
 		assert.equal(toggle.getAttribute("aria-checked"), "false", "off by default");
 		await on.user.click(toggle);
 		await waitFor(() => assert.equal(set.length, 1));

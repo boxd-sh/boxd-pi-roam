@@ -7,6 +7,9 @@
 // column: nothing open (the ports something listens on now, a port, Open preview), the machine asleep (Wake, through
 // boxd's API: boxd's own browser check never shows here), an address behind boxd's sign-in, an app on 127.0.0.1 only,
 // nothing answering, an app that refuses frames, a question before changing a machine Pi didn't make or switching port.
+// Nothing answering right after an app starts is common: while the panel shows that state and the page is visible, it
+// looks again every 2 s for 30 s from when the state first showed for that preview, then stops and leaves Try again. It
+// never looks while the machine sleeps (a check wakes it), so a machine is kept awake by it for 30 s at most.
 // Also here: the tab's name (the preview's name, else its port) and the opener that shows the panel beside the chat when
 // the session's agents open a preview.
 
@@ -42,6 +45,10 @@ import styles from "./preview.module.css";
 const READ = ["preview", "attached", "name", "asleep"] as const;
 const PREVIEW_ONLY = ["preview"] as const;
 
+/** How often the panel looks again while nothing answers, and for how long after that first shows (see the file's head). */
+export type Recheck = { readonly every: number; readonly for: number };
+const RECHECK: Recheck = { every: 2_000, for: 30_000 };
+
 /** The panel: see the file's head. */
 export function PreviewPanel({ session, conversation }: SidePartProps<undefined>) {
 	const { t } = useMessages(messages);
@@ -63,13 +70,22 @@ type Asking =
 	| undefined;
 
 /** The preview of `machine` as the person sees it from `session`. */
-export function MachinePreview({ session, machine }: { readonly session: SessionId; readonly machine: MachineId }) {
+export function MachinePreview({
+	session,
+	machine,
+	recheck = RECHECK,
+}: {
+	readonly session: SessionId;
+	readonly machine: MachineId;
+	readonly recheck?: Recheck;
+}) {
 	const { t } = useMessages(messages);
 	const hold = useHeld(BoxdPreviews, { workspace: session, machine: machine as string as BoxdMachineId }, READ);
 	const held = hold.kind === "ready" ? hold.held : undefined;
 	const acting = useAction(held);
 	const listing = useAction(held);
 	const checking = useAction(held);
+	const looking = useAction(held);
 	const [port, setPort] = useState("");
 	const [ports, setPorts] = useState<readonly ListeningPort[] | undefined>(undefined);
 	const [path, setPath] = useState("/");
@@ -125,6 +141,38 @@ export function MachinePreview({ session, machine }: { readonly session: Session
 		window.addEventListener("message", listen);
 		return () => window.removeEventListener("message", listen);
 	}, [origin]);
+	// Nothing answers: look again for a while (see the file's head). The window is per preview shown; a check's answer
+	// for a preview no longer shown (closed, or another port) is dropped.
+	const visible = usePageVisible();
+	const shownKey = useRef(openKey);
+	shownKey.current = openKey;
+	const lookUntil = useRef<{ readonly key: string; readonly at: number } | undefined>(undefined);
+	const lookAgain =
+		openKey !== undefined &&
+		preview !== null &&
+		visible &&
+		asking === undefined &&
+		!blocked &&
+		!checking.pending &&
+		!acting.pending &&
+		!looking.pending &&
+		showsNothing({ preview, check, asleep });
+	// biome-ignore lint/correctness/useExhaustiveDependencies: each answer (a new `check`) schedules the next look.
+	useEffect(() => {
+		if (!lookAgain || openKey === undefined || held === undefined) return;
+		if (lookUntil.current?.key !== openKey) lookUntil.current = { key: openKey, at: Date.now() + recheck.for };
+		if (lookUntil.current.at - Date.now() < recheck.every) return;
+		const key = openKey;
+		const timer = setTimeout(
+			() =>
+				looking.run(async (ctx) => {
+					const found = await held.plain.check(ctx);
+					if (shownKey.current === key) setCheck(found);
+				}),
+			recheck.every,
+		);
+		return () => clearTimeout(timer);
+	}, [lookAgain, openKey, check]);
 	if (hold.kind === "unavailable")
 		return <Centered data="unavailable" text={hold.why ?? t("previewNotBoxd")} title={t("previewCantTitle")} />;
 	if (hold.kind === "failed") return <Centered text={hold.error} title={t("previewCantTitle")} />;
@@ -695,6 +743,30 @@ function PrivateChip(props: {
 			</Menu.Portal>
 		</Menu.Root>
 	);
+}
+
+/** Whether the pane under the bar shows "Nothing answers on port N" (`OpenBody`'s order, the person asking nothing). */
+function showsNothing(props: {
+	readonly preview: PreviewView;
+	readonly check: PreviewCheck | undefined;
+	readonly asleep: boolean | null;
+}): boolean {
+	const { check } = props;
+	if (check === undefined || props.asleep !== false || check.answer?.challenge === true || props.preview.signIn)
+		return false;
+	if (check.listening === "loopback" && !props.preview.private) return false;
+	return check.listening === "no" || check.answer?.status === 502;
+}
+
+/** Whether the page is visible (not a background tab or a minimised window). */
+function usePageVisible(): boolean {
+	const [visible, setVisible] = useState(() => document.visibilityState !== "hidden");
+	useEffect(() => {
+		const changed = () => setVisible(document.visibilityState !== "hidden");
+		document.addEventListener("visibilitychange", changed);
+		return () => document.removeEventListener("visibilitychange", changed);
+	}, []);
+	return visible;
 }
 
 /** Whether the pane under the bar shows the app (else a state in its place). */

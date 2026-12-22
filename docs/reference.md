@@ -53,7 +53,9 @@ port.
   machines there can reach it, and it still asks for the key. An app on `0.0.0.0` stays reachable on those other
   addresses without the gate: keep a private app on `127.0.0.1`.
 
-- Nothing answering (the app stopped, or a 502) shows **Try again**. An app that forbids frames shows a new tab button.
+- Nothing answering (the app stopped, or a 502) shows **Try again**. While the panel shows that and the page is
+  visible, it looks again every 2 s for 30 s, so an app that is still starting shows by itself. It never looks while
+  the machine sleeps, and it stops on close or a switch of port. An app that forbids frames shows a new tab button.
 - The key lives in the memory of Pi's server only. After a server restart a private preview gets a new key the next
   time its panel shows: the old link stops working. Hibernation, a reboot and a checkpoint restore of the machine keep
   the gate: it runs under systemd, starts again at boot, and the panel puts it right (its file, its settings, running)
