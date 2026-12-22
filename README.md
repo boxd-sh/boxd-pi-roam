@@ -16,8 +16,6 @@ disk. The agents' commands and files, your terminals and the Files view all run 
   reload works.
 - **No SSH.** You need one boxd API key. It stays on Pi's server, and agents never get it.
 
-![A terminal on the boxd machine beside the chat, running the app's build](assets/terminal.webp)
-
 ## Install
 
 You need Node.js 26.15.1 or newer. Check it first with `node -v`.
